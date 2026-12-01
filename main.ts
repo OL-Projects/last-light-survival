@@ -42,6 +42,7 @@ import {
   openSync,
   readdirSync,
   readSync,
+  realpathSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -272,15 +273,30 @@ function screenshotFaults(shotsDir: string): string[] {
 /**
  * Empty the hand-in root so it holds exactly what this run writes — residue
  * from an earlier run is what makes the grader's two runs disagree. This is
- * destructive, so it refuses the two roots it must never empty.
+ * destructive, so it first refuses any root that is, or holds, this repository:
+ * compared by REAL path, because `/tmp/x` and `/private/tmp/x` are one directory
+ * and a lexical comparison would empty the copy the program is running from.
+ * A root that does not exist yet holds nothing, so creating it cannot destroy.
  */
 function emptyOutput(root: string): void {
   const absolute = resolve(root);
-  if (absolute === resolve('/') || absolute === resolve(REPO_ROOT)) {
-    throw new Refusal([
-      `entry: refusing to empty ${absolute} — it is the filesystem root or this repository; ` +
-        'MAKEFUN_OUTPUT_DIR must name a directory of the hand-in\'s own',
-    ]);
+  const real = (() => {
+    try {
+      return realpathSync.native(absolute);
+    } catch {
+      return null;
+    }
+  })();
+  if (real !== null) {
+    const repoReal = realpathSync.native(REPO_ROOT);
+    const holds = (parent: string, child: string): boolean =>
+      child === parent || child.startsWith(parent === '/' ? parent : `${parent}/`);
+    if (real === '/' || holds(real, repoReal)) {
+      throw new Refusal([
+        `entry: refusing to empty ${absolute} (${real}) — it is, or contains, this repository; ` +
+          'MAKEFUN_OUTPUT_DIR must name a directory of the hand-in\'s own',
+      ]);
+    }
   }
   mkdirSync(absolute, { recursive: true });
   for (const name of readdirSync(absolute)) {
