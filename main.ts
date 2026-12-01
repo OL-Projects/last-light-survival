@@ -20,10 +20,10 @@
 // Play it:     node serve.ts   then open http://localhost:8080
 // Check it:    node tools/grade.mjs      (prints GRADE=<total>, 0 to 100)
 
-import { cpSync, existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { closeSync, lstatSync, openSync, readSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildDossier } from './vendor/makefun-game.ts';
 import { DOSSIER_MAX_BYTES, DOSSIER_MAX_IMAGES, DossierError, GAME_PATH_MAX_BYTES, INDEX_HTML_MAX_BYTES, type DossierCaps } from './vendor/makefun-game.ts';
@@ -49,6 +49,13 @@ const caps: DossierCaps = {
 
 /** The gate's own floor on screenshots: "3 to 4 images" (competition.yaml, the gate's rows). */
 const SHOTS_MIN = 3;
+
+/**
+ * The platform's cap on all of /output, which game/, screenshots/ and dossier.json share:
+ * "1,000 entries and 64 MiB" (competition.yaml, the gate's game_files row). Checked here
+ * because the platform refuses the whole hand-in, not one file, when it is over.
+ */
+const OUTPUT_MAX_ENTRIES = 1000;
 
 /** Every entry under `dir`, recursively, as posix-style paths relative to it. */
 function walkEntries(dir: string, base = ''): string[] {
@@ -100,6 +107,26 @@ function shotNames(dir: string): string[] {
 }
 
 /**
+ * Empty `root`, creating it when it is not there, so the hand-in is exactly what this run
+ * writes. Destructive by nature, so it refuses the two roots it must never empty: the
+ * filesystem root and this repository, which hold far more than a hand-in.
+ */
+function emptyOutput(root: string): void {
+  const absolute = resolve(root);
+  const forbidden = [resolve('/'), resolve(repositoryRoot)];
+  if (forbidden.includes(absolute)) {
+    throw new HandInRefusal([
+      `entry: refusing to empty ${absolute} — it is the filesystem root or this repository; ` +
+        'MAKEFUN_OUTPUT_DIR must name a directory of the hand-in\'s own',
+    ]);
+  }
+  mkdirSync(absolute, { recursive: true });
+  for (const name of readdirSync(absolute)) {
+    rmSync(join(absolute, name), { recursive: true, force: true });
+  }
+}
+
+/**
  * Assemble the entry the grader reads and report what was assembled. The copy comes first,
  * then the dossier is built from the COPY — the directory the gate will read. Building it
  * from the repository instead would let the two drift the moment a file is added.
@@ -122,7 +149,10 @@ function handIn(): void {
     ]);
   }
 
-  mkdirSync(outputRoot, { recursive: true });
+  // /output is emptied of an earlier run's hand-in first. The grader compares two runs byte
+  // for byte, so a file left over from a previous run — or from a file since deleted from
+  // game/ — would be handed in as part of this one and could make the two runs differ.
+  emptyOutput(outputRoot);
   mkdirSync(join(outputRoot, 'screenshots'), { recursive: true });
   cpSync(gameAt, join(outputRoot, 'game'), { recursive: true });
   cpSync(shotsAt, join(outputRoot, 'screenshots'), { recursive: true });
@@ -135,12 +165,23 @@ function handIn(): void {
   writeFileSync(join(outputRoot, 'dossier.json'), dossier);
   const digest = createHash('sha256').update(dossier).digest('hex');
 
+  // The platform's cap covers the whole of /output, so it is measured over the whole of it,
+  // after the dossier is written: every entry (files and directories) and every byte.
+  const outputEntries = walkEntries(outputRoot);
+  const outputBytes = walkFiles(outputRoot).reduce((sum, file) => sum + file.bytes, 0);
+  if (outputEntries.length > OUTPUT_MAX_ENTRIES) {
+    throw new HandInRefusal([
+      `entry: /output holds ${outputEntries.length} files and directories; the platform takes ${OUTPUT_MAX_ENTRIES}`,
+    ]);
+  }
+
   // One line the entrant can read in a local run: exactly what the gate is about to see.
   // The digest pins the bytes, so a second run can be compared to this one by eye as well
   // as by the grader's own byte-for-byte check.
   console.log(
     `last-light: game/ ${gameFiles.length} files, ${gameBytes} bytes; ` +
       `screenshots/ ${shots.length} (${shots.join(', ')}); ` +
+      `output ${outputEntries.length} entries, ${outputBytes} bytes; ` +
       `dossier.json ${dossier.length} bytes sha256 ${digest.slice(0, 16)}`,
   );
 }
