@@ -1,5 +1,11 @@
 # Last Light — a survival night
 
+[![make.fun best survival game](https://make.fun/badge/best-survival-game-20261130-2200.svg)](https://make.fun/bounty/best-survival-game-20261130-2200)
+[![rank](https://make.fun/badge/best-survival-game-20261130-2200/OL-Projects/last-light-survival/rank.svg)](https://make.fun/bounty/best-survival-game-20261130-2200)
+[![reward](https://make.fun/badge/best-survival-game-20261130-2200/OL-Projects/last-light-survival/reward.svg)](https://make.fun/bounty/best-survival-game-20261130-2200)
+
+Entered in [make.fun's best survival game bounty](https://make.fun/bounty/best-survival-game-20261130-2200).
+
 A top-down survival game in plain ES modules and one canvas. No libraries, no build step, no network
 request: open `game/index.html` in Chrome and it plays.
 
