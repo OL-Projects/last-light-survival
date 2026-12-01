@@ -44,6 +44,7 @@ import {
   lstatSync,
   mkdirSync,
   readdirSync,
+  readFileSync,
   realpathSync,
   rmSync,
   writeFileSync,
@@ -58,6 +59,8 @@ const TEXT_MAX_BYTES = 163_840; // the dossier shows the game's source up to 160
 const SHOTS_MIN = 3; // 3 or 4 screenshots, the first by name the cover
 const SHOTS_MAX = 4;
 const SHOT_MAX_BYTES = 262_144; // 256 KiB each
+const SHOT_MAX_LONG_SIDE = 1_280; // the gate's pixel limits, longest and shortest side
+const SHOT_MIN_SHORT_SIDE = 480;
 const GAME_MAX_ENTRIES = 993; // files and directories together
 const GAME_MAX_BYTES = 48 * 1024 * 1024; // 48 MiB of game files, directories costing none
 const GAME_PATH_MAX_BYTES = 1_000; // each path, in UTF-8 bytes
@@ -110,6 +113,35 @@ function covers(outer: string, inner: string): boolean {
   if (outer === inner) return true;
   const base = outer.endsWith(sep) ? outer : outer + sep;
   return inner.startsWith(base);
+}
+
+/** One image's size, and whether its bytes are a whole file. null when it is neither PNG nor JPEG. */
+function imageFacts(bytes: Buffer): { width: number; height: number; whole: boolean } | null {
+  // PNG: the 8-byte signature, IHDR's width and height, and an IEND chunk closing the file.
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  if (bytes.length >= 24 && bytes.subarray(0, 8).equals(png)) {
+    const iend = Buffer.from([0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82]);
+    const whole = bytes.length >= 12 && bytes.subarray(bytes.length - 12).equals(iend);
+    return { width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20), whole };
+  }
+  // JPEG: SOI, a start-of-frame segment holding the size, and EOI closing the file.
+  if (bytes.length >= 4 && bytes[0] === 0xff && bytes[1] === 0xd8) {
+    const whole = bytes[bytes.length - 2] === 0xff && bytes[bytes.length - 1] === 0xd9;
+    let at = 2;
+    while (at + 9 < bytes.length && bytes[at] === 0xff) {
+      const marker = bytes[at + 1];
+      if (marker === 0xd8 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
+        at += 2;
+        continue;
+      }
+      const segment = bytes.readUInt16BE(at + 2);
+      const isFrame = marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc;
+      if (isFrame) return { height: bytes.readUInt16BE(at + 5), width: bytes.readUInt16BE(at + 7), whole };
+      at += 2 + segment;
+    }
+    return { width: 0, height: 0, whole };
+  }
+  return null;
 }
 
 /** Every entry under `root`, depth first, paths relative to it in code-unit order. */
@@ -202,6 +234,26 @@ for (const entry of shotEntries) {
   }
   if (entry.bytes > SHOT_MAX_BYTES) {
     refuse(`screenshots/${entry.rel} is ${entry.bytes} bytes (max ${SHOT_MAX_BYTES})`);
+  }
+  // The gate reads each screenshot as a whole image and measures it, so this program does too:
+  // a truncated file or one outside 1280 by 480 is refused here, never handed in to be listed 0.
+  const facts = imageFacts(readFileSync(entry.abs));
+  if (facts === null) {
+    refuse(`screenshots/${entry.rel} is neither a PNG nor a JPEG`);
+  }
+  if (!facts.whole) {
+    refuse(`screenshots/${entry.rel} is a truncated image, and the gate takes a whole PNG or JPEG`);
+  }
+  if (facts.width === 0 || facts.height === 0) {
+    refuse(`screenshots/${entry.rel} names no frame size, so the gate cannot measure it`);
+  }
+  const longSide = Math.max(facts.width, facts.height);
+  const shortSide = Math.min(facts.width, facts.height);
+  if (longSide > SHOT_MAX_LONG_SIDE) {
+    refuse(`screenshots/${entry.rel} is ${facts.width}x${facts.height}: long side ${longSide} (max ${SHOT_MAX_LONG_SIDE})`);
+  }
+  if (shortSide < SHOT_MIN_SHORT_SIDE) {
+    refuse(`screenshots/${entry.rel} is ${facts.width}x${facts.height}: short side ${shortSide} (min ${SHOT_MIN_SHORT_SIDE})`);
   }
 }
 if (shotEntries.length < SHOTS_MIN || shotEntries.length > SHOTS_MAX) {
