@@ -115,6 +115,10 @@ export function createWorld(random) {
     fireTimer: 0,
     hollowTimer: 0,
     elapsed: 0,
+    night: 0,
+    rain: 0,
+    weather: 'clear',
+    phase: 0.12,
     camera: { x: 0, y: 0 },
     nodes,
     walls,
@@ -603,6 +607,12 @@ export function createWorld(random) {
 
     updateCamera();
     state.night = nightFactor();
+    // The dark brings its own weather: cold rain builds as the light goes and is heaviest at deep
+    // night. It costs nothing and hides nothing — it is the world's mood, and the reason the fire is
+    // worth the wood.
+    const dark = state.night;
+    state.rain = dark >= 0.35 ? Math.min(1, dark / 0.6) : 0;
+    state.weather = state.rain > 0.02 ? 'cold rain' : 'clear';
     state.phase = phase;
     if (state.hp <= 0) {
       state.hp = 0;

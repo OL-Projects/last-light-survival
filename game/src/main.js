@@ -47,7 +47,7 @@ function runShot(name) {
   // A plain-text summary of the frame, so a headless run can be checked without looking at pixels
   // (and a screen reader hears the same thing).
   status.textContent = `shot ${name} screen=${scene.screen} hp=${Math.round(s.hp)} hunger=${Math.round(s.hunger)} `
-    + `day=${s.day} night=${(s.night || 0).toFixed(2)} score=${s.score} inv=${s.inv.join('/')} `
+    + `day=${s.day} night=${(s.night || 0).toFixed(2)} rain=${(s.rain || 0).toFixed(2)} score=${s.score} inv=${s.inv.join('/')} `
     + `walls=${s.walls.length} fires=${s.fires.length} hollows=${s.hollows.filter((h) => h.active).length} kills=${s.kills}`;
   let painted = 0;
   function paint() {

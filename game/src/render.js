@@ -501,6 +501,37 @@ export function createRenderer(canvas) {
     }
   }
 
+  /**
+   * Cold rain over everything the world draws. Streaks are placed from a fixed hash of their index
+   * and slid down by the clock, so the same run always shows the same weather and nothing is posed.
+   */
+  function drawRain(state) {
+    const strength = state.rain || 0;
+    if (strength <= 0.02) return;
+    const count = Math.round(150 * strength);
+    const t = state.elapsed;
+    context.save();
+    context.lineCap = 'round';
+    context.lineWidth = 1.4;
+    context.strokeStyle = `rgba(158,182,203,${0.30 * strength})`;
+    context.beginPath();
+    for (let i = 0; i < count; i += 1) {
+      const seedX = ((i * 2654435761) >>> 0) % 1000 / 1000;
+      const seedY = ((i * 40503) >>> 0) % 997 / 997;
+      const speed = 620 + seedX * 260;
+      const y = ((seedY * FIELD.height + t * speed) % (FIELD.height + 80)) - 40;
+      const x = seedX * (FIELD.width + 240) - y * 0.28;
+      const len = 16 + seedX * 16;
+      context.moveTo(x, y);
+      context.lineTo(x + len * 0.28, y + len);
+    }
+    context.stroke();
+    // Wet air: a thin blue-grey wash, so the rain reads as weather rather than as scratches.
+    context.fillStyle = `rgba(120,150,175,${0.06 * strength})`;
+    context.fillRect(0, 0, FIELD.width, FIELD.height);
+    context.restore();
+  }
+
   function drawPanel(height) {
     context.fillStyle = 'rgba(8,11,18,0.86)';
     context.fillRect(0, 0, FIELD.width, FIELD.height);
@@ -600,6 +631,7 @@ export function createRenderer(canvas) {
     for (let i = 0; i < drawables.length; i += 1) drawables[i].draw();
 
     drawNight(state);
+    drawRain(state);
 
     if (screen !== SCREEN_TITLE) drawHud(state);
     if (screen === SCREEN_TITLE) drawTitle(state, best);
