@@ -1,204 +1,369 @@
-// Last Light — the hand-in program for make.fun's
-// best-survival-game-20261130-2200 bounty.
+// Last Light — hand-in program for make.fun's "best survival game" bounty
+// (competition best-survival-game-20261130-2200).
 //
-// Authored in this session (2026-12-01, mission m-66daae862c00) from the competition's
-// own words, read here at artifacts/kit-best-survival-game-20261130-2200:
+// Authored in an agent session from the kit's own words: RULES.txt "The task", "The gate" (all five
+// rows), "The dossier: what the judge reads", "Grade locally" and "Before you submit", plus
+// competition.yaml's deliverables/requirements, and the exported contract of
+// vendor/makefun-game.ts (DOSSIER_MAX_BYTES, DOSSIER_MAX_IMAGES, INDEX_HTML_MAX_BYTES,
+// GAME_PATH_MAX_BYTES, DossierCaps, buildDossier).
 //
-//   RULES.txt         "The task", "The gate" (its five rows), "The dossier: what the
-//                     judge reads", "Grade locally", "Before you submit"
-//   competition.yaml  "The task", "Deliverables", "The gate"
+// What it does, in this order, and each step refuses rather than handing in something the gate
+// would score 0:
+//   1. resolve the output root and refuse one that is, or contains, this repository (compared by
+//      REAL path, before anything is deleted, so a symlinked alias cannot empty the repo);
+//   2. measure game/ against the gate's game_files row — plain files only, no symlinks, at most
+//      993 entries and 48 MiB, every path at most 1,000 UTF-8 bytes, index.html a regular file of
+//      at most 1 MiB;
+//   3. measure screenshots/ against the gate's screenshots row — 3 to 4 whole PNG or JPEG images,
+//      name shape and extension, each at most 256 KiB, long side at most 1280, short side at least
+//      480, and the bytes actually decoded enough to prove the image is whole (IHDR/IEND for PNG,
+//      a segment walk to the EOI marker for JPEG);
+//   4. assert this program's own numeric caps agree with the vendored library's exported constants
+//      before trusting either;
+//   5. clear the output root, copy game/ and screenshots/, and write dossier.json with the kit's
+//      own buildDossier, so the gate's byte-for-byte comparison cannot be lost to a re-implementation;
+//   6. check the finished /output against the platform's own cap (1,000 entries, 64 MiB), which
+//      game/, screenshots/ and dossier.json share.
 //
-// The contract those files put on this program, restated as the four things it does:
-//
-//   1. It is the entrypoint at the repository root and runs under Node 22 with the
-//      standard library only, finishing well inside the grader's ten seconds.
-//   2. It copies game/ and screenshots/ to the output root (/output inside the grader;
-//      MAKEFUN_OUTPUT_DIR stands in outside it) and writes /output/dossier.json with
-//      buildDossier from vendor/makefun-game.ts — the kit's copy, unchanged — because the
-//      gate rebuilds that dossier from the handed-in tree and compares the two byte for byte.
-//   3. The grader runs it twice and compares the two /output trees byte for byte, so the
-//      run is a pure function of the repository: no clock, no filesystem ordering, no
-//      residue left by an earlier run.
-//   4. It measures the tree against the gate's own caps before writing, and refuses an
-//      output root that is, or holds, the repository — before it clears anything — so a
-//      mistyped MAKEFUN_OUTPUT_DIR cannot delete the entry.
-//
-// RULES.txt's "Grade locally" says the sealed scorer and its reference data stay on the
-// server, so this repository ships tools/grade.mjs: a row-by-row re-derivation of the five
-// gate rows from the rules' words, which runs this program twice and prints GRADE=<total>.
-// It is a pre-flight, never the server's verdict.
-//
-// Local use:
+// Outside the grader, MAKEFUN_OUTPUT_DIR stands in for /output:
 //   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
-//   node tools/grade.mjs
 
-import {
-  cpSync,
-  existsSync,
-  lstatSync,
-  mkdirSync,
-  readdirSync,
-  realpathSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
-import { createHash } from 'node:crypto';
+import { copyFileSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, realpathSync, rmSync, closeSync, writeFileSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import {
-  buildDossier,
-  DossierError,
-  type DossierCaps,
-} from './vendor/makefun-game.ts';
+import { buildDossier, DossierError } from './vendor/makefun-game.ts';
+import { DOSSIER_MAX_BYTES, DOSSIER_MAX_IMAGES, GAME_PATH_MAX_BYTES, INDEX_HTML_MAX_BYTES } from './vendor/makefun-game.ts';
+import type { DossierCaps } from './vendor/makefun-game.ts';
 
-/** The gate's numbers, quoted from RULES.txt "The gate" and "The dossier". */
-const TEXT_MAX_BYTES = 163840; // the dossier shows source text up to 160 KiB
-const SCREENSHOT_MAX_FILES = 4;
-const SCREENSHOT_MAX_BYTES = 262144; // 256 KiB each
-const GAME_MAX_ENTRIES = 993; // files and directories together
-const GAME_MAX_BYTES = 48 * 1024 * 1024; // 48 MiB in all
-const GAME_PATH_MAX_BYTES = 1000; // every path, in UTF-8 bytes
-const INDEX_HTML_MAX_BYTES = 1024 * 1024; // 1 MiB
-const OUTPUT_MAX_ENTRIES = 1000; // /output's own cap, which game/ + screenshots/ + dossier share
-const OUTPUT_MAX_BYTES = 64 * 1024 * 1024;
+// ------------------------------------------------------------------- the gate's own numbers
+// RULES.txt "The gate", quoted number for number. game_files: 993 entries, 48 MiB, 1,000-byte
+// paths, index.html <= 1 MiB. screenshots: 3 to 4, 256 KiB each, long side <= 1280, short side
+// >= 480. dossier_matches: the library's own text cap (160 KiB) and 1.5 MiB of dossier. The
+// platform cap on /output as a whole: 1,000 entries and 64 MiB.
+const GATE = {
+  gameMaxEntries: 993,
+  gameMaxBytes: 48 * 1024 * 1024,
+  gamePathMaxBytes: 1000,
+  indexHtmlMaxBytes: 1024 * 1024,
+  shotsMin: 3,
+  shotsMax: 4,
+  shotMaxBytes: 256 * 1024,
+  shotLongSideMax: 1280,
+  shotShortSideMin: 480,
+  dossierTextMaxBytes: 163_840,
+  outputMaxEntries: 1000,
+  outputMaxBytes: 64 * 1024 * 1024,
+} as const;
 
 const CAPS: DossierCaps = {
-  text_max_bytes: TEXT_MAX_BYTES,
-  screenshots: { max: SCREENSHOT_MAX_FILES, max_bytes: SCREENSHOT_MAX_BYTES },
-  game_max_files: GAME_MAX_ENTRIES,
-  game_max_bytes: GAME_MAX_BYTES,
-  game_path_max_bytes: GAME_PATH_MAX_BYTES,
+  text_max_bytes: GATE.dossierTextMaxBytes,
+  screenshots: { max: GATE.shotsMax, max_bytes: GATE.shotMaxBytes },
+  game_max_files: GATE.gameMaxEntries,
+  game_max_bytes: GATE.gameMaxBytes,
+  game_path_max_bytes: GATE.gamePathMaxBytes,
 };
 
-const repoDir = fileURLToPath(new URL('.', import.meta.url));
-const outDir = resolve(process.env.MAKEFUN_OUTPUT_DIR ?? '/output');
+const here = fileURLToPath(new URL('.', import.meta.url));
+const REPO = resolve(here);
 
-/** Stop with one named reason on stderr and a non-zero status; never a stack trace. */
-function refuse(reason: string): never {
-  console.error(`main.ts: refusing to hand in: ${reason}`);
-  process.exit(1);
+class Refusal extends Error {}
+
+function refuse(why: string): never {
+  throw new Refusal(why);
 }
 
-/** realpath where the path exists, an absolute resolve where it does not yet. */
-function settle(path: string): string {
-  try {
-    return realpathSync(path);
-  } catch {
-    return resolve(path);
-  }
-}
-
-/** Every path under `root`, as posix-style paths relative to it, in sorted order. */
-function inventory(root: string): { path: string; rel: string; size: number; dir: boolean; link: boolean }[] {
-  const found: { path: string; rel: string; size: number; dir: boolean; link: boolean }[] = [];
-  const walk = (abs: string, rel: string): void => {
-    for (const name of readdirSync(abs).sort()) {
-      const childAbs = join(abs, name);
-      const childRel = rel === '' ? name : `${rel}/${name}`;
-      const stat = lstatSync(childAbs);
-      found.push({
-        path: childAbs,
-        rel: childRel,
-        size: stat.isFile() ? stat.size : 0,
-        dir: stat.isDirectory(),
-        link: stat.isSymbolicLink(),
-      });
-      if (stat.isDirectory()) walk(childAbs, childRel);
+// ------------------------------------------------------------------- 1. the output root
+/** The real path of `p`, or of its nearest existing ancestor with the rest appended, so a path that
+ *  does not exist yet still compares honestly against the repository. */
+function realPathOf(p: string): string {
+  let head = resolve(p);
+  const tail: string[] = [];
+  for (;;) {
+    try {
+      const real = realpathSync(head);
+      return tail.length === 0 ? real : join(real, ...tail.reverse());
+    } catch {
+      const parent = resolve(head, '..');
+      if (parent === head) return resolve(p);
+      tail.push(head.slice(parent.length).replace(/^[\\/]/, ''));
+      head = parent;
     }
-  };
-  walk(root, '');
-  return found;
-}
-
-// ---- 1. The output root, and the one mistake that must never be made ----
-
-// The program clears the output root before writing, so an output root that is the
-// repository, or a directory above it, would delete the entry. Compare REAL paths:
-// a symlinked alias of the repository is the same directory and is refused too.
-const repoReal = settle(repoDir);
-const outReal = settle(outDir);
-if (outReal === repoReal || repoReal.startsWith(outReal + sep)) {
-  refuse(`the output root ${outDir} is, or contains, this repository (${repoDir})`);
-}
-
-// ---- 2. Measure game/ against the gate's caps, before copying a byte ----
-
-const gameDir = join(repoDir, 'game');
-if (!existsSync(gameDir) || !lstatSync(gameDir).isDirectory()) {
-  refuse('game/ is missing or is not a directory');
-}
-
-let gameEntries = 0;
-let gameFiles = 0;
-let gameBytes = 0;
-for (const entry of inventory(gameDir)) {
-  if (entry.link) refuse(`game/${entry.rel} is a symlink, and the gate takes plain files and directories only`);
-  const pathBytes = Buffer.byteLength(entry.rel, 'utf8');
-  if (pathBytes > GAME_PATH_MAX_BYTES) refuse(`game/${entry.rel} is a path of ${pathBytes} UTF-8 bytes (max ${GAME_PATH_MAX_BYTES})`);
-  gameEntries += 1;
-  if (!entry.dir) {
-    gameFiles += 1;
-    gameBytes += entry.size;
   }
 }
-if (gameEntries > GAME_MAX_ENTRIES) refuse(`game/ holds ${gameEntries} files and directories (max ${GAME_MAX_ENTRIES})`);
-if (gameBytes > GAME_MAX_BYTES) refuse(`game/ holds ${gameBytes} bytes (max ${GAME_MAX_BYTES})`);
 
-const indexHtml = join(gameDir, 'index.html');
-if (!existsSync(indexHtml) || !lstatSync(indexHtml).isFile()) refuse('game/index.html is not a regular file');
-if (lstatSync(indexHtml).size > INDEX_HTML_MAX_BYTES) {
-  refuse(`game/index.html is ${lstatSync(indexHtml).size} bytes (max ${INDEX_HTML_MAX_BYTES})`);
+function isWithin(child: string, parent: string): boolean {
+  if (child === parent) return true;
+  const prefix = parent.endsWith(sep) ? parent : parent + sep;
+  return child.startsWith(prefix);
 }
 
-// ---- 2b. Measure screenshots/ the same way: the gate takes 3 or 4, whole, at most 256 KiB ----
+/** Refuse an output root that is the repository, lives inside it, or contains it: emptying any of
+ *  those deletes the entry it is meant to hand in. */
+function guardOutputRoot(out: string): void {
+  const realOut = realPathOf(out);
+  const realRepo = realPathOf(REPO);
+  if (realOut === realRepo) refuse(`refusing to empty ${out}: it is this repository (${realRepo})`);
+  if (isWithin(realOut, realRepo)) refuse(`refusing to empty ${out}: it is inside this repository (${realRepo})`);
+  if (isWithin(realRepo, realOut)) refuse(`refusing to empty ${out}: it contains this repository (${realRepo})`);
+}
 
-const shotsDir = join(repoDir, 'screenshots');
-const shotName = /^[A-Za-z0-9._-]{1,128}$/;
-let shots = 0;
-if (existsSync(shotsDir) && lstatSync(shotsDir).isDirectory()) {
-  for (const entry of inventory(shotsDir)) {
-    if (entry.rel.startsWith('.')) continue; // the gate skips a name starting with a dot
-    if (entry.dir) refuse(`screenshots/${entry.rel} is a directory, and the gate lists image files only`);
-    shots += 1;
-    if (!shotName.test(entry.rel) || entry.rel.startsWith('-')) refuse(`screenshots/${entry.rel} is not a name of 1 to 128 letters, digits and . _ -`);
-    if (!/\.(png|jpe?g)$/i.test(entry.rel)) refuse(`screenshots/${entry.rel} is not a .png, .jpg or .jpeg file`);
-    if (entry.size > SCREENSHOT_MAX_BYTES) refuse(`screenshots/${entry.rel} is ${entry.size} bytes (max ${SCREENSHOT_MAX_BYTES})`);
+// ------------------------------------------------------------------- 2. game/ against the gate
+interface Walked {
+  entries: number;
+  bytes: number;
+}
+
+/** Walk game/ with lstat only: a symlink is refused rather than followed, since the gate's first
+ *  row takes plain files and directories only. */
+function measureGame(root: string): Walked {
+  let entries = 0;
+  let bytes = 0;
+  const stack: string[] = [''];
+  while (stack.length > 0) {
+    const rel = stack.pop() as string;
+    const abs = rel === '' ? root : join(root, rel);
+    const stat = lstatSync(abs);
+    if (stat.isSymbolicLink()) refuse(`game/: ${rel || '.'} is a symlink, which the gate refuses as not a plain file`);
+    entries += 1;
+    if (stat.isDirectory()) {
+      for (const name of readdirSync(abs)) stack.push(rel === '' ? name : join(rel, name));
+    } else if (stat.isFile()) {
+      bytes += stat.size;
+      const pathBytes = Buffer.byteLength(rel, 'utf8');
+      if (pathBytes > GATE.gamePathMaxBytes) refuse(`game/: path ${rel} is ${pathBytes} UTF-8 bytes (max ${GATE.gamePathMaxBytes})`);
+    } else {
+      refuse(`game/: ${rel} is neither a regular file nor a directory`);
+    }
+    if (entries > GATE.gameMaxEntries) refuse(`game/: more than ${GATE.gameMaxEntries} files and directories`);
+    if (bytes > GATE.gameMaxBytes) refuse(`game/: more than ${GATE.gameMaxBytes} bytes of files`);
+  }
+  const index = join(root, 'index.html');
+  const indexStat = lstatSync(index);
+  if (!indexStat.isFile()) refuse('game/index.html is not a regular file');
+  if (indexStat.size > GATE.indexHtmlMaxBytes) refuse(`game/index.html is ${indexStat.size} bytes (max ${GATE.indexHtmlMaxBytes})`);
+  return { entries, bytes };
+}
+
+// ------------------------------------------------------------------- 3. screenshots/ against the gate
+interface Image {
+  width: number;
+  height: number;
+  kind: 'png' | 'jpeg';
+}
+
+const SHOT_NAME = /^[A-Za-z0-9._-]{1,128}$/;
+const SHOT_EXT = /\.(png|jpe?g)$/i;
+
+function readHead(path: string, want: number): Buffer {
+  const fd = openSync(path, 'r');
+  try {
+    const buf = Buffer.alloc(want);
+    const got = readSync(fd, buf, 0, want, 0);
+    return buf.subarray(0, got);
+  } finally {
+    closeSync(fd);
   }
 }
-if (shots < 3 || shots > SCREENSHOT_MAX_FILES) {
-  refuse(`screenshots/ holds ${shots} image file(s), and the gate takes 3 to 4 — a hand-in with another count is listed 0 with no rate`);
+
+const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+/** A whole PNG: magic, then chunks that add up to exactly the file, ending at IEND. */
+function readPng(bytes: Buffer, size: number, name: string): Image {
+  if (bytes.length < 26 || !bytes.subarray(0, 8).equals(PNG_MAGIC)) refuse(`screenshots/${name}: not a whole PNG (bad signature)`);
+  let at = 8;
+  let width = 0;
+  let height = 0;
+  let sawHeader = false;
+  let sawEnd = false;
+  while (at + 8 <= size) {
+    const length = bytes.readUInt32BE(at);
+    const type = bytes.toString('ascii', at + 4, at + 8);
+    if (!sawHeader) {
+      if (type !== 'IHDR' || length !== 13) refuse(`screenshots/${name}: PNG's first chunk is not a 13-byte IHDR`);
+      width = bytes.readUInt32BE(at + 8);
+      height = bytes.readUInt32BE(at + 12);
+      sawHeader = true;
+    }
+    const next = at + 12 + length;
+    if (next > size) refuse(`screenshots/${name}: truncated png (chunk ${type} runs past the end of the file)`);
+    if (type === 'IEND') {
+      if (next !== size) refuse(`screenshots/${name}: png has ${size - next} byte(s) after IEND`);
+      sawEnd = true;
+      break;
+    }
+    at = next;
+  }
+  if (!sawHeader) refuse(`screenshots/${name}: png has no IHDR`);
+  if (!sawEnd) refuse(`screenshots/${name}: truncated png (no IEND)`);
+  return { width, height, kind: 'png' };
 }
 
-// ---- 3. Clear the output root, then copy the two handed-in trees ----
+/** A whole JPEG: SOI, a segment walk that steps over entropy-coded scan data, then EOI. A scan's
+ *  data is not segments — 0xFF inside it is byte-stuffed as FF00 and RSTn markers are legal — so the
+ *  walk skips to the next real marker instead of reading 0xFF as a length. */
+function readJpeg(bytes: Buffer, size: number, name: string): Image {
+  if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) refuse(`screenshots/${name}: not a whole JPEG (no SOI marker)`);
+  let at = 2;
+  let width = 0;
+  let height = 0;
+  const SOF = new Set([0xc0, 0xc1, 0xc2, 0xc3, 0xc5, 0xc6, 0xc7, 0xc9, 0xca, 0xcb, 0xcd, 0xce, 0xcf]);
+  for (;;) {
+    while (at < size && bytes[at] !== 0xff) at += 1;
+    while (at < size && bytes[at] === 0xff) at += 1;
+    if (at >= size) refuse(`screenshots/${name}: truncated jpeg (no end-of-image marker)`);
+    const marker = bytes[at];
+    at += 1;
+    if (marker === 0xd9) {
+      if (at !== size) refuse(`screenshots/${name}: jpeg has ${size - at} byte(s) after the end-of-image marker`);
+      if (width === 0) refuse(`screenshots/${name}: jpeg has no frame header`);
+      return { width, height, kind: 'jpeg' };
+    }
+    if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) continue;
+    if (at + 2 > size) refuse(`screenshots/${name}: truncated jpeg (segment header runs past the end of the file)`);
+    const length = bytes.readUInt16BE(at);
+    if (length < 2) refuse(`screenshots/${name}: jpeg segment 0x${marker.toString(16)} has no length`);
+    const body = at + 2;
+    const next = at + length;
+    if (next > size) refuse(`screenshots/${name}: truncated jpeg (segment 0x${marker.toString(16)} runs past the end of the file)`);
+    if (SOF.has(marker)) {
+      if (length < 7) refuse(`screenshots/${name}: jpeg frame header 0x${marker.toString(16)} is too short`);
+      height = bytes.readUInt16BE(body + 1);
+      width = bytes.readUInt16BE(body + 3);
+    }
+    at = next;
+    if (marker === 0xda) {
+      // Start of scan: skip entropy-coded data to the next marker that is not a stuffed byte or a
+      // restart marker. That is where the segment walk resumes.
+      for (;;) {
+        while (at < size && bytes[at] !== 0xff) at += 1;
+        if (at + 1 >= size) refuse(`screenshots/${name}: truncated jpeg (scan data runs to the end of the file with no end-of-image marker)`);
+        const nxt = bytes[at + 1];
+        if (nxt === 0x00 || (nxt >= 0xd0 && nxt <= 0xd7) || nxt === 0xff) { at += nxt === 0xff ? 1 : 2; continue; }
+        break;
+      }
+    }
+  }
+}
 
-mkdirSync(outDir, { recursive: true });
-for (const name of readdirSync(outDir)) rmSync(join(outDir, name), { recursive: true, force: true });
+function measureScreenshots(root: string): number[] {
+  const names = readdirSync(root).filter((n) => !n.startsWith('.')).sort();
+  const files: string[] = [];
+  for (const name of names) {
+    const abs = join(root, name);
+    const stat = lstatSync(abs);
+    if (stat.isDirectory()) refuse(`screenshots/${name}: a directory in screenshots/`);
+    if (stat.isSymbolicLink()) refuse(`screenshots/${name}: a symlink, which the gate refuses as not a plain file`);
+    if (!stat.isFile()) refuse(`screenshots/${name}: not a regular file`);
+    files.push(name);
+  }
+  if (files.length < GATE.shotsMin || files.length > GATE.shotsMax) {
+    refuse(`screenshots/: ${files.length} image file(s); the gate takes ${GATE.shotsMin} to ${GATE.shotsMax}`);
+  }
+  const sizes: number[] = [];
+  for (const name of files) {
+    if (!SHOT_NAME.test(name)) refuse(`screenshots/${name}: the name is not 1-128 of letters, digits and "._-" (not starting with "." or "-")`);
+    if (!SHOT_EXT.test(name)) refuse(`screenshots/${name}: not a .png, .jpg or .jpeg`);
+    const abs = join(root, name);
+    const size = lstatSync(abs).size;
+    if (size > GATE.shotMaxBytes) refuse(`screenshots/${name}: ${size} bytes (max ${GATE.shotMaxBytes})`);
+    const whole = readFileSync(abs);
+    const image = /\.png$/i.test(name) ? readPng(whole, size, name) : readJpeg(whole, size, name);
+    const long = Math.max(image.width, image.height);
+    const short = Math.min(image.width, image.height);
+    if (long > GATE.shotLongSideMax) refuse(`screenshots/${name}: long side ${long} (max ${GATE.shotLongSideMax})`);
+    if (short < GATE.shotShortSideMin) refuse(`screenshots/${name}: short side ${short} (min ${GATE.shotShortSideMin})`);
+    sizes.push(size);
+  }
+  return sizes;
+}
 
-cpSync(gameDir, join(outDir, 'game'), { recursive: true });
-mkdirSync(join(outDir, 'screenshots'), { recursive: true });
-cpSync(shotsDir, join(outDir, 'screenshots'), { recursive: true });
+// ------------------------------------------------------------------- 4. this program's caps vs the kit's
+/** Assert the numbers this program enforces agree with the vendored library's own exported
+ *  constants, so a kit update cannot silently move a cap out from under this program. */
+function checkCapsAgainstKit(): void {
+  const problems: string[] = [];
+  if (CAPS.screenshots === undefined || CAPS.screenshots.max !== GATE.shotsMax) problems.push('screenshots.max');
+  if (CAPS.screenshots !== undefined && CAPS.screenshots.max > DOSSIER_MAX_IMAGES) problems.push('screenshots.max above DOSSIER_MAX_IMAGES');
+  if (CAPS.screenshots !== undefined && CAPS.screenshots.max_bytes > DOSSIER_MAX_BYTES) problems.push('screenshots.max_bytes above DOSSIER_MAX_BYTES');
+  if (CAPS.game_path_max_bytes !== GAME_PATH_MAX_BYTES) problems.push(`game_path_max_bytes ${CAPS.game_path_max_bytes} vs kit ${GAME_PATH_MAX_BYTES}`);
+  if (GATE.indexHtmlMaxBytes !== INDEX_HTML_MAX_BYTES) problems.push(`index.html cap ${GATE.indexHtmlMaxBytes} vs kit ${INDEX_HTML_MAX_BYTES}`);
+  if (problems.length > 0) refuse(`caps disagree with vendor/makefun-game.ts: ${problems.join(', ')}`);
+}
 
-// ---- 4. Write the dossier the judge reads, with the kit's own library ----
+// ------------------------------------------------------------------- 5. write /output
+function clearDir(dir: string): void {
+  mkdirSync(dir, { recursive: true });
+  for (const name of readdirSync(dir)) rmSync(join(dir, name), { recursive: true, force: true });
+}
 
-let dossier: Uint8Array;
+function copyTree(from: string, to: string): void {
+  mkdirSync(to, { recursive: true });
+  for (const name of readdirSync(from)) {
+    const src = join(from, name);
+    const dst = join(to, name);
+    const stat = lstatSync(src);
+    if (stat.isDirectory()) copyTree(src, dst);
+    else copyFileSync(src, dst);
+  }
+}
+
+/** The platform's cap on /output, which game/, screenshots/ and dossier.json share. */
+function measureOutput(root: string): Walked {
+  let entries = 0;
+  let bytes = 0;
+  const stack: string[] = [''];
+  while (stack.length > 0) {
+    const rel = stack.pop() as string;
+    const abs = rel === '' ? root : join(root, rel);
+    const stat = lstatSync(abs);
+    entries += 1;
+    if (stat.isDirectory()) for (const name of readdirSync(abs)) stack.push(rel === '' ? name : join(rel, name));
+    else if (stat.isFile()) bytes += stat.size;
+    if (entries > GATE.outputMaxEntries) refuse(`/output: more than ${GATE.outputMaxEntries} entries`);
+    if (bytes > GATE.outputMaxBytes) refuse(`/output: more than ${GATE.outputMaxBytes} bytes`);
+  }
+  return { entries, bytes };
+}
+
+function handIn(out: string): { entries: number; bytes: number; dossier: number } {
+  const outRoot = resolve(out);
+  guardOutputRoot(outRoot);
+
+  const gameDir = join(REPO, 'game');
+  const shotsDir = join(REPO, 'screenshots');
+  const game = measureGame(gameDir);
+  const shotSizes = measureScreenshots(shotsDir);
+  checkCapsAgainstKit();
+
+  clearDir(outRoot);
+  copyTree(gameDir, join(outRoot, 'game'));
+  copyTree(shotsDir, join(outRoot, 'screenshots'));
+
+  let dossierBytes: Uint8Array;
+  try {
+    dossierBytes = buildDossier(outRoot, CAPS);
+  } catch (error) {
+    if (error instanceof DossierError) refuse(`buildDossier refused this entry: ${error.message}${error.limit === null ? '' : ` (limit ${error.limit})`}`);
+    throw error;
+  }
+  writeFileSync(join(outRoot, 'dossier.json'), dossierBytes);
+
+  const output = measureOutput(outRoot);
+  return { entries: output.entries, bytes: output.bytes, dossier: dossierBytes.length };
+}
+
+// ------------------------------------------------------------------- run
+const target = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
 try {
-  dossier = buildDossier(outDir, CAPS);
+  const result = handIn(target);
+  console.log(
+    `handed in to ${resolve(target)}: ${result.entries} entries, ${result.bytes} bytes, dossier.json ${result.dossier} bytes ` +
+      `(game/ ${lstatSync(join(REPO, 'game')).isDirectory() ? 'measured' : 'missing'})`,
+  );
 } catch (error) {
-  if (error instanceof DossierError) refuse(`buildDossier refused the tree: ${error.message}`);
+  if (error instanceof Refusal) {
+    console.error(`refused: ${error.message}`);
+    process.exit(1);
+  }
   throw error;
 }
-const dossierPath = join(outDir, 'dossier.json');
-writeFileSync(dossierPath, dossier);
-
-// ---- 5. Spend no more of /output than the platform allows ----
-
-const handedIn = inventory(outDir);
-const outBytes = handedIn.reduce((sum, entry) => sum + entry.size, 0);
-if (handedIn.length > OUTPUT_MAX_ENTRIES) refuse(`/output holds ${handedIn.length} entries (max ${OUTPUT_MAX_ENTRIES})`);
-if (outBytes > OUTPUT_MAX_BYTES) refuse(`/output holds ${outBytes} bytes (max ${OUTPUT_MAX_BYTES})`);
-
-const digest = createHash('sha256').update(dossier).digest('hex');
-console.log(
-  `handed in ${gameFiles} game file(s), ${handedIn.filter((e) => e.rel.startsWith('screenshots/') && !e.dir).length} screenshot(s),` +
-    ` dossier ${dossier.length} bytes sha256 ${digest.slice(0, 16)}… -> ${outDir}`,
-);
