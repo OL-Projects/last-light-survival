@@ -1,5 +1,10 @@
 // Every tuning number and colour in one place. The view is a fixed 1280x720 logical area; the world
 // is a tile map larger than the view and the camera follows the player.
+//
+// The game's one arc: daylight is for gathering wood, stone and berries; the fire keeps the hollows
+// off you at night; the spear is the only thing that lets you answer them, and it costs the wood and
+// stone a wall would have taken. Every resource below is spent on one of those three, so a choice for
+// one is a choice against the other two.
 
 export const TILE = 32;
 export const MAP = { cols: 100, rows: 70 };
@@ -22,6 +27,15 @@ export const PLAYER = {
   invulnerable: 0.9,
 };
 
+/** What a spear adds to the swing: twice the reach of a fist and one more point of damage. */
+export const SPEAR = {
+  wood: 3,
+  stone: 1,
+  reach: 18,
+  damage: 1,
+  max: 1,
+};
+
 /** One full day-night cycle, in seconds of play. Night runs from DUSK to DAWN. */
 export const DAY = { seconds: 150, dusk: 0.58, dawn: 0.94 };
 
@@ -33,7 +47,8 @@ export const SURVIVAL = {
   dayPoints: 250,
   gatherPoints: 5,
   buildPoints: 25,
-  killPoints: 50,
+  craftPoints: 40,
+  killPoints: 75,
 };
 
 export const NODE = {
@@ -63,6 +78,7 @@ export const HOLLOW = {
   spawnEvery: 3.4,
 };
 
+/** The four slots the HUD shows: what you carry, and the spear you made. */
 export const INVENTORY_SLOTS = 4;
 
 export const PALETTE = {
@@ -89,6 +105,8 @@ export const PALETTE = {
   hollowEye: '#ff7a4d',
   fire: '#ffb347',
   fireCore: '#ffe08a',
+  spearShaft: '#a8794a',
+  spearHead: '#d8e2ef',
   hudPanel: 'rgba(10,13,20,0.72)',
   text: '#f1ece0',
   muted: '#9aa39b',

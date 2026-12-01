@@ -7,6 +7,7 @@ export const ACTION_SWING = 4;
 export const ACTION_EAT = 8;
 export const ACTION_WALL = 16;
 export const ACTION_FIRE = 32;
+export const ACTION_SPEAR = 64;
 
 const LEFT = ['ArrowLeft', 'KeyA'];
 const RIGHT = ['ArrowRight', 'KeyD'];
@@ -46,6 +47,9 @@ export function createInput(canvas) {
         break;
       case 'Digit2':
         pending |= ACTION_FIRE;
+        break;
+      case 'Digit3':
+        pending |= ACTION_SPEAR;
         break;
       case 'KeyP':
       case 'Escape':
@@ -99,6 +103,7 @@ export function createInput(canvas) {
       eat: Boolean(actions & ACTION_EAT),
       buildWall: Boolean(actions & ACTION_WALL),
       buildFire: Boolean(actions & ACTION_FIRE),
+      craftSpear: Boolean(actions & ACTION_SPEAR),
       gather: gatherHeld || mouseGather > 0,
     };
   }

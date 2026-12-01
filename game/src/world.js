@@ -9,6 +9,7 @@ import {
   MAP,
   NODE,
   PLAYER,
+  SPEAR,
   STEP,
   SURVIVAL,
   TILE,
@@ -29,6 +30,7 @@ export const NODE_BUSH = 2;
 export const RES_WOOD = 0;
 export const RES_STONE = 1;
 export const RES_BERRY = 2;
+export const RES_SPEAR = 3;
 
 export const EVENT_HIT = 1;
 export const EVENT_GATHER = 2;
@@ -36,6 +38,7 @@ export const EVENT_OVER = 4;
 export const EVENT_KILL = 8;
 export const EVENT_BUILD = 16;
 export const EVENT_SWING = 32;
+export const EVENT_CRAFT = 64;
 
 const RESOURCE_OF = [RES_WOOD, RES_STONE, RES_BERRY];
 const GROUND_UNDER = [GROUND_GRASS, GROUND_GRASS, GROUND_GRASS];
@@ -99,7 +102,7 @@ export function createWorld(random) {
       gather: 0,
       gatherTarget: null,
     },
-    inv: [0, 0, 0],
+    inv: [0, 0, 0, 0],
     hp: 100,
     hunger: 100,
     day: 1,
@@ -107,6 +110,7 @@ export function createWorld(random) {
     score: 0,
     gathered: 0,
     builtCount: 0,
+    craftedCount: 0,
     kills: 0,
     fireTimer: 0,
     hollowTimer: 0,
@@ -213,9 +217,7 @@ export function createWorld(random) {
     wallAt.clear();
     fires.length = 0;
     hollows.length = 0;
-    state.inv[0] = 0;
-    state.inv[1] = 0;
-    state.inv[2] = 0;
+    for (let slot = 0; slot < state.inv.length; slot += 1) state.inv[slot] = 0;
     state.hp = 100;
     state.hunger = 100;
     state.day = 1;
@@ -223,6 +225,7 @@ export function createWorld(random) {
     state.score = 0;
     state.gathered = 0;
     state.builtCount = 0;
+    state.craftedCount = 0;
     state.kills = 0;
     state.fireTimer = 0;
     state.hollowTimer = HOLLOW.spawnEvery;
@@ -309,7 +312,23 @@ export function createWorld(random) {
     return state.inv[RES_WOOD] >= cost.wood && state.inv[RES_STONE] >= cost.stone;
   }
 
+  /**
+   * Craft the spear. It is carried, not placed, so it needs no open ground and no spot search: the
+   * wood and stone it costs are the ones a wall would have taken, and the hammering takes no time.
+   */
+  function craftSpear() {
+    if (state.inv[RES_SPEAR] >= SPEAR.max) return 0;
+    if (!canAfford({ wood: SPEAR.wood, stone: SPEAR.stone })) return 0;
+    state.inv[RES_WOOD] -= SPEAR.wood;
+    state.inv[RES_STONE] -= SPEAR.stone;
+    state.inv[RES_SPEAR] += 1;
+    state.craftedCount += 1;
+    addScore(SURVIVAL.craftPoints);
+    return EVENT_CRAFT;
+  }
+
   function buildAt(kind) {
+    if (kind === 'spear') return craftSpear();
     const p = state.player;
     const cx = p.x + p.width / 2;
     const cy = p.y + p.height / 2;
@@ -373,15 +392,17 @@ export function createWorld(random) {
     p.swing = PLAYER.swingSeconds;
     const px = p.x + p.width / 2;
     const py = p.y + p.height / 2;
+    const reach = PLAYER.swingRange + (state.inv[RES_SPEAR] > 0 ? SPEAR.reach : 0);
+    const damage = PLAYER.swingDamage + (state.inv[RES_SPEAR] > 0 ? SPEAR.damage : 0);
     let killed = 0;
     for (let i = 0; i < hollows.length; i += 1) {
       const h = hollows[i];
       if (!h.active) continue;
       const dx = h.x - px;
       const dy = h.y - py;
-      if (dx * dx + dy * dy > PLAYER.swingRange * PLAYER.swingRange) continue;
+      if (dx * dx + dy * dy > reach * reach) continue;
       if (dx * p.facing < -6) continue;
-      h.hp -= PLAYER.swingDamage;
+      h.hp -= damage;
       h.x += (dx > 0 ? 1 : -1) * 26;
       h.y += dy > 0 ? 10 : -10;
       if (h.hp <= 0) {
