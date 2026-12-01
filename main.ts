@@ -1,66 +1,99 @@
-// Last Light — the hand-in program for make.fun's best-survival-game-20261130-2200 bounty.
+// Last Light — the entrypoint that hands this entry in to make.fun's
+// best-survival-game-20261130-2200 bounty.
 //
-// Authored here, in a recorded session, from the competition's own spec (competition.yaml,
-// "What to build" and RULES.txt, "The gate"): the intake refuses an entrypoint whose lines
-// cannot be found in the transcript of the session the entry is bundled with
-// ("thinking_reproduces: the entrypoint main.ts has no authored line"), so the program is
-// written by a file-write tool call rather than pasted through a shell.
+// Authored in this session from the competition's own spec, read from
+// kit-best-survival-game-20261130-2200: competition.yaml ("What to build",
+// "The gate", "The judge reads the dossier") and RULES.txt ("The gate",
+// "Grade locally", "Before you submit"). The contract those files state:
 //
-// The contract, in the spec's words: main.ts at the repository root copies game/ and
-// screenshots/ to /output (MAKEFUN_OUTPUT_DIR stands in outside the grader) and writes
-// /output/dossier.json with buildDossier from vendor/makefun-game.ts. The grader runs this
-// twice in a bare container with no network and compares the two runs byte for byte, so the
-// program must be deterministic: it reads the tree, copies it, and writes exactly one file.
+//   * main.ts sits at the repository root and runs on Node 22.18+ with the
+//     standard library only, in a fresh container with no network, a read-only
+//     /bot and a writable /output, inside 10 seconds;
+//   * it copies game/ and screenshots/ to /output, then writes
+//     /output/dossier.json with buildDossier from vendor/makefun-game.ts —
+//     the kit's own copy, unchanged — because the gate rebuilds that dossier
+//     from the handed-in tree and compares the two byte for byte;
+//   * the grader runs the program twice and compares the two /output trees
+//     byte for byte, so the run must be deterministic: read the repository,
+//     empty /output of anything left from an earlier run, copy, write exactly
+//     one generated file, and print one informative line.
 //
-// The game is game/ beside this file — static files a desktop browser opens with no build
-// step and no network request. The dossier is what the judge reads (screenshots plus an
-// outline of the source), so the bytes written here matter more than anything else.
+// Outside the grader MAKEFUN_OUTPUT_DIR stands in for /output:
 //
-// Local run:   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
-// Play it:     node serve.ts   then open http://localhost:8080
-// Check it:    node tools/grade.mjs      (prints GRADE=<total>, 0 to 100)
+//   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
+//
+// The kit publishes no local scorer for this competition (RULES.txt, "Grade
+// locally": the scorer and reference data stay on the server), so the check
+// this repository ships, tools/grade.mjs, re-derives the gate's five rows from
+// RULES.txt and applies the same two-runs-identical rule. It prints
+// GRADE=<total> and exits non-zero when the entry would be refused.
 
-import { cpSync, existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { closeSync, lstatSync, openSync, readSync } from 'node:fs';
+import {
+  closeSync,
+  cpSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildDossier } from './vendor/makefun-game.ts';
-import { DOSSIER_MAX_BYTES, DOSSIER_MAX_IMAGES, DossierError, GAME_PATH_MAX_BYTES, INDEX_HTML_MAX_BYTES, type DossierCaps } from './vendor/makefun-game.ts';
+import {
+  DOSSIER_MAX_BYTES,
+  DOSSIER_MAX_IMAGES,
+  DossierError,
+  GAME_PATH_MAX_BYTES,
+  INDEX_HTML_MAX_BYTES,
+  buildDossier,
+  type DossierCaps,
+} from './vendor/makefun-game.ts';
 
-/** The repository root: this program's own directory, with game/ and screenshots/ under it. */
-const repositoryRoot = fileURLToPath(new URL('.', import.meta.url));
+/** The repository root — this file's own directory, holding game/ and screenshots/. */
+const repoRoot = fileURLToPath(new URL('.', import.meta.url));
 
-/** Where the entry is assembled: /output in the grader, overridable locally. */
-const outputRoot = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
+/** Where the hand-in is assembled: /output under the grader, overridable locally. */
+const outRoot = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
 
 /**
- * The scorer's caps, restated so a local run refuses exactly what the server would refuse
- * instead of spending a submission slot to find out. Only text_max_bytes shapes the
- * dossier's bytes; the rest are the gate's limits on what game/ and screenshots/ may hold.
+ * The scorer's caps, restated so a local run refuses exactly what the server
+ * would: the dossier text budget, the screenshot caps and the game-tree caps
+ * (tree caps in bytes, files and path length). Only the text cap shapes the
+ * dossier's bytes; the rest are the gate's limits on what may be handed in.
  */
-const caps: DossierCaps = {
+const CAPS: DossierCaps = {
   text_max_bytes: 163840,
   screenshots: { max: 4, max_bytes: 262144 },
   game_max_files: 993,
-  game_max_bytes: 50331648,
-  game_path_max_bytes: 1000,
+  game_max_bytes: 48 * 1024 * 1024,
+  game_path_max_bytes: GAME_PATH_MAX_BYTES,
 };
 
-/** The gate's own floor on screenshots: "3 to 4 images" (competition.yaml, the gate's rows). */
+/** The gate's own floor: "screenshots/ holds 3 to 4 images" (competition.yaml). */
 const SHOTS_MIN = 3;
 
-/**
- * The platform's cap on all of /output, which game/, screenshots/ and dossier.json share:
- * "1,000 entries and 64 MiB" (competition.yaml, the gate's game_files row). Checked here
- * because the platform refuses the whole hand-in, not one file, when it is over.
- */
+/** The platform's cap on all of /output, shared by game/, screenshots/ and dossier.json. */
 const OUTPUT_MAX_ENTRIES = 1000;
+const OUTPUT_MAX_BYTES = 64 * 1024 * 1024;
 
-/** Every entry under `dir`, recursively, as posix-style paths relative to it. */
+/** A refusal raised by this program before buildDossier is consulted. */
+class EntryRefusal extends Error {
+  lines: string[];
+  constructor(lines: string[]) {
+    super(lines.join('; '));
+    this.lines = lines;
+  }
+}
+
+/** Every entry under `dir` (files and directories), recursively, as posix paths. */
 function walkEntries(dir: string, base = ''): string[] {
-  const found: string[] = [];
   const at = base === '' ? dir : join(dir, base);
+  const found: string[] = [];
   for (const entry of readdirSync(at, { withFileTypes: true })) {
     const relative = base === '' ? entry.name : `${base}/${entry.name}`;
     found.push(relative);
@@ -70,35 +103,31 @@ function walkEntries(dir: string, base = ''): string[] {
 }
 
 /** The regular files under `dir` with their sizes; a symlink is named, never followed. */
-function walkFiles(dir: string): { path: string; bytes: number }[] {
-  const sizes: { path: string; bytes: number }[] = [];
+function walkFiles(dir: string): Array<{ path: string; bytes: number }> {
+  const files: Array<{ path: string; bytes: number }> = [];
   for (const relative of walkEntries(dir)) {
     const stat = lstatSync(join(dir, relative));
-    if (stat.isFile()) sizes.push({ path: relative, bytes: stat.size });
+    if (stat.isFile()) files.push({ path: relative, bytes: stat.size });
   }
-  return sizes;
+  return files;
 }
 
 /**
- * The gate's game_files row says "plain files and directories only (no symlinks)". cpSync
- * would dereference a link and hand in bytes the gate never sees in the repository, so the
- * fault is named here, before the copy, rather than showing up as a mysterious refusal.
+ * The gate takes "plain files and directories only (no symlinks)"; cpSync would
+ * dereference a link, so the fault is named here before the copy.
  */
 function symlinksUnder(dir: string, base = ''): string[] {
-  const links: string[] = [];
   const at = base === '' ? dir : join(dir, base);
+  const links: string[] = [];
   for (const entry of readdirSync(at, { withFileTypes: true })) {
     const relative = base === '' ? entry.name : `${base}/${entry.name}`;
-    if (entry.isSymbolicLink()) {
-      links.push(relative);
-      continue;
-    }
-    if (entry.isDirectory()) links.push(...symlinksUnder(dir, relative));
+    if (entry.isSymbolicLink()) links.push(relative);
+    else if (entry.isDirectory()) links.push(...symlinksUnder(dir, relative));
   }
   return links;
 }
 
-/** The image files a browser could be shown, by name, skipping dotfiles. */
+/** Image files a browser could be shown, by name, skipping dotfiles. */
 function shotNames(dir: string): string[] {
   if (!existsSync(dir)) return [];
   return readdirSync(dir)
@@ -107,15 +136,14 @@ function shotNames(dir: string): string[] {
 }
 
 /**
- * Empty `root`, creating it when it is not there, so the hand-in is exactly what this run
- * writes. Destructive by nature, so it refuses the two roots it must never empty: the
- * filesystem root and this repository, which hold far more than a hand-in.
+ * Empty `root`, creating it when absent, so the hand-in is exactly what this
+ * run writes — a file left from an earlier run would make the grader's two
+ * runs disagree. Destructive, so it refuses the two roots it must never empty.
  */
 function emptyOutput(root: string): void {
   const absolute = resolve(root);
-  const forbidden = [resolve('/'), resolve(repositoryRoot)];
-  if (forbidden.includes(absolute)) {
-    throw new HandInRefusal([
+  if ([resolve('/'), resolve(repoRoot)].includes(absolute)) {
+    throw new EntryRefusal([
       `entry: refusing to empty ${absolute} — it is the filesystem root or this repository; ` +
         'MAKEFUN_OUTPUT_DIR must name a directory of the hand-in\'s own',
     ]);
@@ -127,85 +155,13 @@ function emptyOutput(root: string): void {
 }
 
 /**
- * Assemble the entry the grader reads and report what was assembled. The copy comes first,
- * then the dossier is built from the COPY — the directory the gate will read. Building it
- * from the repository instead would let the two drift the moment a file is added.
+ * Every refusal buildDossier might make of the copied tree, one line each:
+ * a cap with the path over it and what was measured. It reads directory
+ * listings and the first 8 bytes of each screenshot only.
  */
-function handIn(): void {
-  const gameAt = join(repositoryRoot, 'game');
-  const shotsAt = join(repositoryRoot, 'screenshots');
-
-  const links = symlinksUnder(gameAt);
-  if (links.length > 0) {
-    const named = links.slice(0, 5).join(', ') + (links.length > 5 ? `, and ${links.length - 5} more` : '');
-    throw new HandInRefusal([`entry: game/ holds symlinks, which the gate refuses as not plain files: ${named}`]);
-  }
-
-  const shotsInRepo = shotNames(shotsAt);
-  if (shotsInRepo.length < SHOTS_MIN || shotsInRepo.length > caps.screenshots.max) {
-    throw new HandInRefusal([
-      `entry: screenshots/ holds ${shotsInRepo.length} image file(s) (${shotsInRepo.join(', ') || 'none'}); ` +
-        `the gate takes ${SHOTS_MIN} to ${caps.screenshots.max}, the first by name being the cover`,
-    ]);
-  }
-
-  // /output is emptied of an earlier run's hand-in first. The grader compares two runs byte
-  // for byte, so a file left over from a previous run — or from a file since deleted from
-  // game/ — would be handed in as part of this one and could make the two runs differ.
-  emptyOutput(outputRoot);
-  mkdirSync(join(outputRoot, 'screenshots'), { recursive: true });
-  cpSync(gameAt, join(outputRoot, 'game'), { recursive: true });
-  cpSync(shotsAt, join(outputRoot, 'screenshots'), { recursive: true });
-
-  const gameFiles = walkFiles(join(outputRoot, 'game'));
-  const gameBytes = gameFiles.reduce((sum, file) => sum + file.bytes, 0);
-  const shots = shotNames(join(outputRoot, 'screenshots'));
-
-  const dossier = buildDossier(outputRoot, caps);
-  writeFileSync(join(outputRoot, 'dossier.json'), dossier);
-  const digest = createHash('sha256').update(dossier).digest('hex');
-
-  // The platform's cap covers the whole of /output, so it is measured over the whole of it,
-  // after the dossier is written: every entry (files and directories) and every byte.
-  const outputEntries = walkEntries(outputRoot);
-  const outputBytes = walkFiles(outputRoot).reduce((sum, file) => sum + file.bytes, 0);
-  if (outputEntries.length > OUTPUT_MAX_ENTRIES) {
-    throw new HandInRefusal([
-      `entry: /output holds ${outputEntries.length} files and directories; the platform takes ${OUTPUT_MAX_ENTRIES}`,
-    ]);
-  }
-
-  // One line the entrant can read in a local run: exactly what the gate is about to see.
-  // The digest pins the bytes, so a second run can be compared to this one by eye as well
-  // as by the grader's own byte-for-byte check.
-  console.log(
-    `last-light: game/ ${gameFiles.length} files, ${gameBytes} bytes; ` +
-      `screenshots/ ${shots.length} (${shots.join(', ')}); ` +
-      `output ${outputEntries.length} entries, ${outputBytes} bytes; ` +
-      `dossier.json ${dossier.length} bytes sha256 ${digest.slice(0, 16)}`,
-  );
-}
-
-/** A refusal this program raises itself, before buildDossier is asked anything. */
-class HandInRefusal extends Error {
-  lines: string[];
-  constructor(lines: string[]) {
-    super(lines.join('; '));
-    this.lines = lines;
-  }
-}
-
-/**
- * Every refusal buildDossier would make of `dir`, one line each, where buildDossier itself
- * stops at the first: a cap with the path over it and what was measured, or another rule a
- * file breaks. It reads directory listings and each screenshot's first 8 bytes only, so it
- * is safe to run against a large tree.
- */
-function refusalReport(dir: string, root: 'game' | 'app', limits: DossierCaps): string[] {
+function refusalReport(dir: string, limits: DossierCaps): string[] {
   const found: string[] = [];
   const amount = (value: number): string => value.toLocaleString('en-US');
-  const limit = (key: 'max_files' | 'max_bytes' | 'path_max_bytes'): number | undefined =>
-    (limits as unknown as Record<string, number | undefined>)[`${root}_${key}`];
   const isDirectory = (path: string): boolean => {
     try {
       return lstatSync(path).isDirectory();
@@ -214,53 +170,37 @@ function refusalReport(dir: string, root: 'game' | 'app', limits: DossierCaps): 
     }
   };
 
-  const treeRoot = join(dir, root);
-  if (!isDirectory(treeRoot)) {
-    found.push(`dossier: ${root}/ is missing or not a directory (it holds the game's static files, its index.html at the root)`);
+  const gameRoot = join(dir, 'game');
+  if (!isDirectory(gameRoot)) {
+    found.push('dossier: game/ is missing or not a directory (it holds the game\'s static files, its index.html at the root)');
   } else {
-    const maxEntries = limit('max_files') ?? Infinity;
-    const maxBytes = limit('max_bytes') ?? Infinity;
-    const maxPathBytes = limit('path_max_bytes') ?? GAME_PATH_MAX_BYTES;
-    const entries = walkEntries(treeRoot);
-    const files = walkFiles(treeRoot);
+    const entries = walkEntries(gameRoot);
+    const files = walkFiles(gameRoot);
+    const maxFiles = limits.game_max_files ?? Infinity;
+    const maxBytes = limits.game_max_bytes ?? Infinity;
+    const pathMax = limits.game_path_max_bytes ?? GAME_PATH_MAX_BYTES;
 
-    const tooLong = entries.filter((path) => Buffer.byteLength(path) > maxPathBytes);
-    for (const path of tooLong.slice(0, 5)) {
-      found.push(`dossier cap: ${root}/${path} is a path of ${amount(Buffer.byteLength(path))} bytes (max ${amount(maxPathBytes)})`);
-    }
-    if (tooLong.length > 5) {
-      found.push(`dossier cap: ... and ${amount(tooLong.length - 5)} more paths under ${root}/ over ${amount(maxPathBytes)} bytes`);
-    }
-
-    if (entries.length > maxEntries) {
-      const perTop = new Map<string, number>();
-      for (const path of entries) {
-        const top = path.split('/')[0]!;
-        perTop.set(top, (perTop.get(top) ?? 0) + 1);
+    for (const path of entries) {
+      if (Buffer.byteLength(path) > pathMax) {
+        found.push(`dossier cap: game/${path} is a path of ${amount(Buffer.byteLength(path))} bytes (max ${amount(pathMax)})`);
       }
-      const heaviest = [...perTop]
-        .sort((a, b) => b[1] - a[1])
-        .slice(0, 3)
-        .map(([top, count]) => `${root}/${top}/ (${amount(count)})`);
-      found.push(`dossier cap: ${root}/ has ${amount(entries.length)} files and directories (max ${amount(maxEntries)})${heaviest.length > 0 ? `; the most in ${heaviest.join(', ')}` : ''}`);
     }
-
+    if (entries.length > maxFiles) {
+      found.push(`dossier cap: game/ has ${amount(entries.length)} files and directories (max ${amount(maxFiles)})`);
+    }
     const totalBytes = files.reduce((sum, file) => sum + file.bytes, 0);
     if (totalBytes > maxBytes) {
-      const largest = [...files]
-        .sort((a, b) => b.bytes - a.bytes)
-        .slice(0, 3)
-        .map((file) => `${root}/${file.path} (${amount(file.bytes)} bytes)`);
-      found.push(`dossier cap: ${root}/'s files come to ${amount(totalBytes)} bytes (max ${amount(maxBytes)}); the largest: ${largest.join(', ')}`);
+      const largest = [...files].sort((a, b) => b.bytes - a.bytes).slice(0, 3)
+        .map((file) => `game/${file.path} (${amount(file.bytes)} bytes)`);
+      found.push(`dossier cap: game/'s files come to ${amount(totalBytes)} bytes (max ${amount(maxBytes)}); the largest: ${largest.join(', ')}`);
     }
-
     const index = files.find((file) => file.path === 'index.html');
-    if (entries.includes('index.html') && !index) {
-      found.push(`dossier: ${root}/index.html is a directory, not the page`);
+    if (!index && entries.includes('index.html')) {
+      found.push('dossier: game/index.html is a directory, not the page');
     } else if (!index) {
-      found.push(`dossier: ${root}/index.html is missing (the page a browser opens, at ${root}'s root)`);
+      found.push('dossier: game/index.html is missing (the page a browser opens, at game\'s root)');
     } else if (index.bytes > INDEX_HTML_MAX_BYTES) {
-      found.push(`dossier cap: ${root}/index.html is ${amount(index.bytes)} bytes (max ${amount(INDEX_HTML_MAX_BYTES)})`);
+      found.push(`dossier cap: game/index.html is ${amount(index.bytes)} bytes (max ${amount(INDEX_HTML_MAX_BYTES)})`);
     }
   }
 
@@ -268,12 +208,13 @@ function refusalReport(dir: string, root: 'game' | 'app', limits: DossierCaps): 
   const maxShots = Math.min(limits.screenshots?.max ?? DOSSIER_MAX_IMAGES, DOSSIER_MAX_IMAGES);
   const maxShotBytes = Math.min(limits.screenshots?.max_bytes ?? DOSSIER_MAX_BYTES, DOSSIER_MAX_BYTES);
   if (!isDirectory(shotsRoot)) {
-    found.push('dossier: screenshots/ is missing or not a directory (it holds your PNG or JPEG screenshots, the first by name the cover)');
+    found.push('dossier: screenshots/ is missing or not a directory (it holds the game\'s screenshots, the first by name the cover)');
   } else {
     const shots = shotNames(shotsRoot);
     if (shots.length === 0) found.push('dossier: screenshots/ holds no image (the first by name is the cover)');
-    if (shots.length > maxShots) found.push(`dossier cap: screenshots/ has ${amount(shots.length)} files (max ${amount(maxShots)}): ${shots.join(', ')}`);
-
+    if (shots.length > maxShots) {
+      found.push(`dossier cap: screenshots/ has ${amount(shots.length)} files (max ${amount(maxShots)}): ${shots.join(', ')}`);
+    }
     const pngMagic = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
     for (const name of shots) {
       const path = join(shotsRoot, name);
@@ -281,7 +222,9 @@ function refusalReport(dir: string, root: 'game' | 'app', limits: DossierCaps): 
         found.push(`dossier: screenshots/${name}: a name is letters, digits and . _ -, 1 to 128 characters, not starting with . or -`);
       }
       const bytes = lstatSync(path).size;
-      if (bytes > maxShotBytes) found.push(`dossier cap: screenshots/${name} is ${amount(bytes)} bytes (max ${amount(maxShotBytes)})`);
+      if (bytes > maxShotBytes) {
+        found.push(`dossier cap: screenshots/${name} is ${amount(bytes)} bytes (max ${amount(maxShotBytes)})`);
+      }
       const head = Buffer.alloc(8);
       const handle = openSync(path, 'r');
       try {
@@ -291,24 +234,76 @@ function refusalReport(dir: string, root: 'game' | 'app', limits: DossierCaps): 
       }
       const isJpeg = head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff;
       if (!head.equals(pngMagic) && !isJpeg) {
-        found.push(`dossier: screenshots/${name} is neither a PNG nor a JPEG (screenshots/ holds only the images: keep a file such as shots.json beside it)`);
+        found.push(`dossier: screenshots/${name} is neither a PNG nor a JPEG (keep shots.json beside the images, not among them)`);
       }
     }
   }
   return found;
 }
 
+/**
+ * Assemble the hand-in the grader reads: copy first, then build the dossier
+ * from the COPY — the tree the gate will read — so the two can never drift.
+ */
+function handIn(): void {
+  const gameAt = join(repoRoot, 'game');
+  const shotsAt = join(repoRoot, 'screenshots');
+
+  const links = symlinksUnder(gameAt);
+  if (links.length > 0) {
+    const named = links.slice(0, 5).join(', ') + (links.length > 5 ? `, and ${links.length - 5} more` : '');
+    throw new EntryRefusal([`entry: game/ holds symlinks, which the gate refuses as not plain files: ${named}`]);
+  }
+
+  const shotsInRepo = shotNames(shotsAt);
+  if (shotsInRepo.length < SHOTS_MIN || shotsInRepo.length > CAPS.screenshots!.max) {
+    throw new EntryRefusal([
+      `entry: screenshots/ holds ${shotsInRepo.length} image file(s) (${shotsInRepo.join(', ') || 'none'}); ` +
+        `the gate takes ${SHOTS_MIN} to ${CAPS.screenshots!.max}, the first by name being the cover`,
+    ]);
+  }
+
+  emptyOutput(outRoot);
+  mkdirSync(join(outRoot, 'screenshots'), { recursive: true });
+  cpSync(gameAt, join(outRoot, 'game'), { recursive: true });
+  cpSync(shotsAt, join(outRoot, 'screenshots'), { recursive: true });
+
+  const gameFiles = walkFiles(join(outRoot, 'game'));
+  const gameBytes = gameFiles.reduce((sum, file) => sum + file.bytes, 0);
+  const shots = shotNames(join(outRoot, 'screenshots'));
+
+  const dossier = buildDossier(outRoot, CAPS);
+  writeFileSync(join(outRoot, 'dossier.json'), dossier);
+  const digest = createHash('sha256').update(dossier).digest('hex');
+
+  const outputEntries = walkEntries(outRoot);
+  const outputBytes = walkFiles(outRoot).reduce((sum, file) => sum + file.bytes, 0);
+  if (outputEntries.length > OUTPUT_MAX_ENTRIES || outputBytes > OUTPUT_MAX_BYTES) {
+    throw new EntryRefusal([
+      `entry: /output holds ${outputEntries.length} files and directories and ${outputBytes} bytes; ` +
+        `the platform takes ${OUTPUT_MAX_ENTRIES} entries and ${OUTPUT_MAX_BYTES} bytes`,
+    ]);
+  }
+
+  console.log(
+    `last-light: game/ ${gameFiles.length} files, ${gameBytes} bytes; ` +
+      `screenshots/ ${shots.length} (${shots.join(', ')}); ` +
+      `output ${outputEntries.length} entries, ${outputBytes} bytes; ` +
+      `dossier.json ${dossier.length} bytes sha256 ${digest.slice(0, 16)}`,
+  );
+}
+
 try {
   handIn();
 } catch (error) {
-  if (error instanceof HandInRefusal) {
+  if (error instanceof EntryRefusal) {
     console.error(error.lines.join('\n'));
     process.exitCode = 1;
   } else if (error instanceof DossierError) {
-    // buildDossier stops at its first refusal. Print every refusal instead, each with the
-    // cap it is over, and exit non-zero: a submission made from a run like this one only
-    // wastes a submission slot.
-    console.error(refusalReport(outputRoot, 'game', caps).join('\n'));
+    // buildDossier stops at its first refusal; print every refusal instead,
+    // with the cap it is over. Exit non-zero: a hand-in from this run would
+    // only waste a submission slot.
+    console.error(refusalReport(outRoot, CAPS).join('\n'));
     process.exitCode = 1;
   } else {
     throw error;
