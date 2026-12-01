@@ -2,7 +2,7 @@
 // forward from a fresh world with a deterministic autopilot: it walks a real path to the nearest
 // thing worth taking, gathers it, builds when there is enough, and keeps clear of the hollows. So
 // the frame is what a short run really looks like and the same seed always gives the same frame.
-import { BUILD, MAP, PLAYER, STEP, TILE } from './config.js';
+import { BUILD, MAP, PLAYER, SPEAR, STEP, TILE } from './config.js';
 import { NODE_BUSH, NODE_ROCK, NODE_TREE, RES_BERRY, RES_STONE, RES_WOOD } from './world.js';
 import { SCREEN_OVER, SCREEN_PLAY, SCREEN_TITLE } from './render.js';
 
@@ -178,6 +178,27 @@ function nightPolicy(world) {
 }
 
 /**
+ * At night, hunt rather than keep clear: close on the nearest hollow and strike it. This is the same
+ * rules a player plays with the same keys — the only thing changed is that this autopilot does not
+ * run away. Used for the one frame that must show the danger answered rather than merely present.
+ */
+function engagePolicy(world) {
+  const state = world.state;
+  const near = nearestHollow(state);
+  if (state.hunger < 30 && state.inv[RES_BERRY] > 0) return { eat: true };
+  if (near === null) return nightPolicy(world);
+  if (near.dist < PLAYER.swingRange + SPEAR.reach - 8) {
+    const c = centre(state);
+    return {
+      dx: Math.abs(near.hollow.x - c.x) > 4 ? (near.hollow.x > c.x ? 1 : -1) : 0,
+      dy: Math.abs(near.hollow.y - c.y) > 4 ? (near.hollow.y > c.y ? 1 : -1) : 0,
+      swing: true,
+    };
+  }
+  return stepToward(state, near.hollow.x, near.hollow.y);
+}
+
+/**
  * Run `seconds` of play, stopping early when `stopWhen` says so or the player dies. When the
  * autopilot presses into something and the body does not move, the intent is turned a quarter turn
  * for a moment and then the other way, which is what a player does with the same two keys.
@@ -234,19 +255,23 @@ export function stageShot(name, world) {
   }
   if (name === 'dusk') {
     run(world, 72, () => dayPolicy(world));
-    run(world, 150, (w) => nightPolicy(w), (s) => {
-      if ((s.night || 0) < 0.55) return false;
-      const near = nearestHollow(s);
-      return near !== null && near.dist < 230;
-    });
+    // Dusk is a ~9 s ramp in a 150 s day, so the frame is taken at the first step inside it rather
+    // than after a fixed number of seconds. The ramp opens before any hollow can exist (they spawn
+    // only once it is properly dark), so this frame's job is the light itself: the warm half-gone
+    // hour, which is also the moment the fire starts to matter.
+    run(world, 150, (w) => nightPolicy(w), (s) => (s.night || 0) >= 0.45);
     return { screen: SCREEN_PLAY, best: 0 };
   }
   if (name === 'night') {
+    // The cover: the fire is lit, the wall stands, and the spear has already answered one hollow —
+    // so the frame shows the fight, not just the danger.
     run(world, 72, () => dayPolicy(world));
-    run(world, 240, (w) => nightPolicy(w), (s) => {
-      if ((s.night || 0) < 0.9) return false;
+    run(world, 260, (w) => engagePolicy(w), (s) => {
+      if ((s.night || 0) < 0.85) return false;
+      if (s.kills < 1) return false;
+      if (s.hp > 92 || s.hp < 38) return false;
       const near = nearestHollow(s);
-      return near !== null && near.dist < 140 && s.hp > 45;
+      return near !== null && near.dist < 300;
     });
     return { screen: SCREEN_PLAY, best: 0 };
   }
