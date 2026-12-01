@@ -1,46 +1,48 @@
-// Last Light — main.ts, the hand-in program for make.fun's
-// best-survival-game-20261130-2200 bounty.
+// Last Light — the hand-in program for make.fun's best-survival-game-20261130-2200.
 //
-// Written in this session from the competition's own words, read out of
-// artifacts/kit-best-survival-game-20261130-2200:
+// Authored in this session (mission m-66daae862c00, 2026-12-01) from the kit's own words, read out
+// of artifacts/kit-best-survival-game-20261130-2200 before a line of this file was written:
 //
-//   competition.yaml  "The task", "The gate" (its five rows), "The dossier"
-//   RULES.txt         "The gate", "Grade locally", "Before you submit"
+//   RULES.txt         "The gate" (its five rows, and which of them decide validity),
+//                     "The dossier: what the judge reads", "Grade locally", "Before you submit"
+//   competition.yaml  "The task", "Deliverables", "The gate", the requirements block
 //
-// The contract those files put on this file:
+// What those words require of this file, and nothing else:
 //
-//   * main.ts sits at the repository root and runs on Node 22, which executes
-//     the TypeScript as written. Standard library plus the vendored kit only:
-//     the grader's sandbox has no network.
-//   * It copies game/ and screenshots/ to /output and writes /output/dossier.json
-//     with buildDossier from vendor/makefun-game.ts — the kit's copy, unchanged —
-//     because the gate rebuilds the dossier from what was handed in and compares
-//     the bytes (row dossier_matches). MAKEFUN_OUTPUT_DIR stands in for /output
-//     outside the grader.
-//   * The grader runs it twice and requires the two /output trees to be equal,
-//     so a run may not depend on a clock, on directory order, or on anything an
-//     earlier run left behind.
+//   * main.ts sits at the repository root, runs on Node 22 (which executes this TypeScript as
+//     written) and uses only the standard library and the vendored kit — the grading sandbox has
+//     no network.
+//   * It assembles /output: game/ and screenshots/ copied in, and dossier.json written by
+//     buildDossier from vendor/makefun-game.ts, the kit's unchanged copy. The gate rebuilds the
+//     dossier from the handed-in tree and compares bytes (row dossier_matches), so the dossier
+//     must be built from the COPY under /output, never from the repository it came from.
+//   * The grader runs the program twice and requires the two /output trees to be equal, so no run
+//     may depend on a clock, on readdir order, or on anything a previous run left behind: the
+//     hand-in root is emptied first, and every list that is compared or printed is sorted.
+//   * Every fault is found before a submission slot is spent, and named in the gate's vocabulary.
 //
-// The five gate rows decide validity, and the first four decide it alone:
-//   game_files       plain files only, 993 entries and 48 MiB at most, paths at
-//                    most 1,000 UTF-8 bytes, index.html a regular file <= 1 MiB
-//   references       nothing loaded from outside game/ (checked by the gate on
-//                    the source; this program does not re-run it, it must not
-//                    create such a reference in the first place)
-//   screenshots      3 or 4 images, safe names, <= 256 KiB, a whole PNG or JPEG
-//   dossier_matches  exactly buildDossier's bytes
-//   js_parses        shown, never held against the entry
+// The gate's five rows, of which the first four decide validity:
 //
-// Every fault below is checked BEFORE a submission slot is spent, and named in
-// the gate's own vocabulary, so a bad run fails here with a readable reason
-// instead of failing silently on the server.
+//   game_files       plain files and directories only (no symlinks), at most 993 entries and
+//                    48 MiB together, every path at most 1,000 UTF-8 bytes, game/index.html a
+//                    regular file of at most 1 MiB
+//   references       nothing loaded from outside game/ or a data: URI — the gate reads the source
+//                    for this; this program does not re-derive it, it simply never creates such a
+//                    reference, and the game's own files are what the gate reads
+//   screenshots      3 or 4 images, names of letters/digits/._-, at most 256 KiB each, each a
+//                    whole PNG or JPEG
+//   dossier_matches  dossier.json byte for byte what buildDossier writes
+//   js_parses        shown and never decisive (weight 0)
 //
-// Local use:
+// The platform caps /output as a whole at 1,000 entries and 64 MiB, shared by game/, screenshots/
+// and the dossier, so that is checked last, on the finished tree.
+//
+// Local use, exactly as RULES.txt "Before you submit" gives it:
 //   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
-//   node tools/grade.mjs     -> GRADE=<0..100>; a local re-derivation of the
-//                                 gate's rows, never the sealed server scorer
-//                                 (RULES.txt, "Grade locally": the scorer and
-//                                 its reference data stay on the server).
+//   node tools/grade.mjs        -> a local re-derivation of the five rows, GRADE=<0..100>
+//                                  (RULES.txt "Grade locally": the sealed scorer and its
+//                                  reference data stay on the server, so this is never the
+//                                  server's verdict — it only refuses what would be invalid)
 
 import {
   closeSync,
@@ -49,8 +51,8 @@ import {
   lstatSync,
   mkdirSync,
   openSync,
-  readdirSync,
   readSync,
+  readdirSync,
   realpathSync,
   rmSync,
   statSync,
@@ -69,18 +71,18 @@ import {
 } from './vendor/makefun-game.ts';
 import type { DossierCaps } from './vendor/makefun-game.ts';
 
-/** The repository this file sits in: it holds game/ and screenshots/. */
+/** The repository holding game/ and screenshots/: the directory this file sits in. */
 const ROOT = fileURLToPath(new URL('.', import.meta.url));
 
-/** Where the entry is assembled. The grader mounts it at /output. */
+/** Where the hand-in is assembled. The grader mounts its scratch directory here as /output. */
 const OUT = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
 
 /**
- * The scorer's caps, restated here so a local run refuses what the server
- * would. These exact values also shape the dossier's bytes, so they are part of
- * the entry: changing one changes the file the judge reads.
+ * The scorer's caps, restated in the competition's own numbers (RULES.txt "The gate"). They also
+ * shape the dossier's bytes, so each is part of the entry: changing one changes the file the judge
+ * reads and the gate would refuse the hand-in.
  */
-const LIMITS: DossierCaps = {
+const CAPS: DossierCaps = {
   text_max_bytes: 163840,
   screenshots: { max: 4, max_bytes: 262144 },
   game_max_files: 993,
@@ -88,17 +90,18 @@ const LIMITS: DossierCaps = {
   game_path_max_bytes: GAME_PATH_MAX_BYTES,
 };
 
-/** competition.yaml, "The gate", screenshots: "3 to 4 images". */
+/** Screenshots: "3 to 4 images" — the floor is the rules', the ceiling buildDossier's tightest. */
 const SHOTS_MIN = 3;
-const SHOTS_MAX = LIMITS.screenshots?.max ?? 4;
+const SHOTS_MAX = Math.min(CAPS.screenshots?.max ?? DOSSIER_MAX_IMAGES, DOSSIER_MAX_IMAGES);
 
-/** The platform's cap on all of /output, shared by game/, screenshots/ and the dossier. */
+/** The platform's cap on the whole of /output, which game/, screenshots/ and the dossier share. */
 const OUT_MAX_ENTRIES = 1000;
 const OUT_MAX_BYTES = 67108864;
 
+/** A whole PNG's first eight bytes; a JPEG's first three are checked separately. */
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
-/** A fault this program found itself, one line per fault, each naming its cap. */
+/** A fault found by this program, one line each, every line naming the cap it broke. */
 class HandInFault extends Error {
   readonly lines: readonly string[];
   constructor(lines: readonly string[]) {
@@ -109,7 +112,7 @@ class HandInFault extends Error {
 
 const count = (n: number): string => n.toLocaleString('en-US');
 
-/** True when the path exists and is a directory; a missing path is ordinary here. */
+/** True when the path exists and is a directory; a missing path is ordinary, not a crash. */
 function isDir(path: string): boolean {
   try {
     return lstatSync(path).isDirectory();
@@ -118,51 +121,56 @@ function isDir(path: string): boolean {
   }
 }
 
-/**
- * Everything below `dir`, files and directories, as posix paths relative to it.
- * readdirSync's order is left to the filesystem, so callers that compare or
- * print must sort; the walk itself only needs completeness.
- */
-function tree(dir: string, base = ''): string[] {
-  const at = base === '' ? dir : join(dir, base);
-  const names: string[] = [];
-  for (const entry of readdirSync(at, { withFileTypes: true })) {
-    const path = base === '' ? entry.name : `${base}/${entry.name}`;
-    names.push(path);
-    if (entry.isDirectory()) names.push(...tree(dir, path));
+/** The names directly under `at`, or none when it cannot be read. */
+function namesIn(at: string): string[] {
+  try {
+    return readdirSync(at);
+  } catch {
+    return [];
   }
-  return names;
 }
 
-/** The regular files under `dir` with their sizes. A symlink is listed, never followed. */
-function files(dir: string): Array<{ path: string; bytes: number }> {
+/**
+ * Everything below `dir`, files and directories, as posix paths relative to it. readdir order is
+ * the filesystem's, so callers that compare or print must sort; the walk itself needs only
+ * completeness.
+ */
+function walk(dir: string, base = ''): string[] {
+  const found: string[] = [];
+  for (const name of namesIn(base === '' ? dir : join(dir, base))) {
+    const path = base === '' ? name : `${base}/${name}`;
+    found.push(path);
+    if (isDir(join(dir, path))) found.push(...walk(dir, path));
+  }
+  return found;
+}
+
+/** The regular files under `dir` with their sizes. A symlink is listed by walk, never followed. */
+function regularFiles(dir: string): Array<{ path: string; bytes: number }> {
   const found: Array<{ path: string; bytes: number }> = [];
-  for (const path of tree(dir)) {
+  for (const path of walk(dir)) {
     const stat = lstatSync(join(dir, path));
     if (stat.isFile()) found.push({ path, bytes: stat.size });
   }
   return found;
 }
 
-/** The symlinks under `dir`, which the gate refuses: "plain files and directories only". */
-function symlinks(dir: string, base = ''): string[] {
-  const at = base === '' ? dir : join(dir, base);
-  const links: string[] = [];
-  for (const entry of readdirSync(at, { withFileTypes: true })) {
-    const path = base === '' ? entry.name : `${base}/${entry.name}`;
-    if (entry.isSymbolicLink()) links.push(path);
-    else if (entry.isDirectory()) links.push(...symlinks(dir, path));
+/** The symlinks under `dir`: the gate takes "plain files and directories only". */
+function symlinksIn(dir: string, base = ''): string[] {
+  const found: string[] = [];
+  for (const name of namesIn(base === '' ? dir : join(dir, base))) {
+    const path = base === '' ? name : `${base}/${name}`;
+    const stat = lstatSync(join(dir, path));
+    if (stat.isSymbolicLink()) found.push(path);
+    else if (stat.isDirectory()) found.push(...symlinksIn(dir, path));
   }
-  return links;
+  return found;
 }
 
-/**
- * The image files a browser could see, sorted by name so two runs agree and the
- * cover is fixed: the first by name. A dotfile is skipped, as the gate skips it.
- */
+/** The image files the gate counts: dotfiles skipped, sorted so two runs agree on the cover. */
 function images(dir: string): string[] {
   if (!existsSync(dir)) return [];
-  return readdirSync(dir)
+  return namesIn(dir)
     .filter((name) => !name.startsWith('.') && statSync(join(dir, name)).isFile())
     .sort();
 }
@@ -182,8 +190,8 @@ function head(path: string, length = 8): Buffer {
 const isJpeg = (b: Buffer): boolean => b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff;
 
 /**
- * The game_files row, checked from game/ itself: plain files, within the tree
- * caps, index.html a regular file within its own cap.
+ * Row game_files, measured on game/ itself: no symlinks, within the tree caps, index.html a
+ * regular file within its own cap. Every fault is collected, not just the first.
  */
 function gameFaults(dir: string): string[] {
   if (!isDir(dir)) {
@@ -191,17 +199,17 @@ function gameFaults(dir: string): string[] {
   }
   const faults: string[] = [];
 
-  const links = symlinks(dir);
+  const links = symlinksIn(dir);
   if (links.length > 0) {
     const named = links.slice(0, 5).join(', ') + (links.length > 5 ? `, and ${links.length - 5} more` : '');
     faults.push(`game/: holds symlinks, which the gate refuses as not plain files: ${named}`);
   }
 
-  const entries = tree(dir);
-  const contained = files(dir);
-  const maxEntries = LIMITS.game_max_files ?? Infinity;
-  const maxBytes = LIMITS.game_max_bytes ?? Infinity;
-  const maxPath = LIMITS.game_path_max_bytes ?? GAME_PATH_MAX_BYTES;
+  const entries = walk(dir);
+  const contained = regularFiles(dir);
+  const maxEntries = CAPS.game_max_files ?? Infinity;
+  const maxBytes = CAPS.game_max_bytes ?? Infinity;
+  const maxPath = CAPS.game_path_max_bytes ?? GAME_PATH_MAX_BYTES;
 
   if (entries.length > maxEntries) {
     faults.push(`game/: ${count(entries.length)} files and directories (max ${count(maxEntries)})`);
@@ -232,11 +240,10 @@ function gameFaults(dir: string): string[] {
 }
 
 /**
- * The screenshots row, checked before buildDossier: 3 or 4 images, each a
- * regular file with a safe name, at most 256 KiB, a whole PNG or JPEG. Pixel
- * dimensions (long side <= 1280, short side >= 480) need a decoder and are
- * verified separately by tools/inspect-shots.py; this program states that rather
- * than pretend to read them.
+ * Row screenshots, measured before buildDossier: 3 or 4 images, each a regular file with a safe
+ * name, at most 256 KiB, a whole PNG or JPEG. White-box pixel bounds (long side <= 1280, short
+ * side >= 480) need a decoder; tools/inspect-shots.py reads them separately, and this file says
+ * so rather than pretend to have read them.
  */
 function screenshotFaults(dir: string): string[] {
   if (!isDir(dir)) {
@@ -252,8 +259,8 @@ function screenshotFaults(dir: string): string[] {
     );
   }
 
-  const maxBytes = Math.min(LIMITS.screenshots?.max_bytes ?? DOSSIER_MAX_BYTES, DOSSIER_MAX_BYTES);
-  const maxImages = Math.min(LIMITS.screenshots?.max ?? DOSSIER_MAX_IMAGES, DOSSIER_MAX_IMAGES);
+  const maxBytes = Math.min(CAPS.screenshots?.max_bytes ?? DOSSIER_MAX_BYTES, DOSSIER_MAX_BYTES);
+  const maxImages = Math.min(CAPS.screenshots?.max ?? DOSSIER_MAX_IMAGES, DOSSIER_MAX_IMAGES);
   for (const name of names.slice(0, maxImages + 4)) {
     if (!/^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$/.test(name)) {
       faults.push(`screenshots/${name}: a name is letters, digits and . _ -, 1 to 128 characters, not starting with . or -`);
@@ -273,13 +280,12 @@ function screenshotFaults(dir: string): string[] {
 }
 
 /**
- * Empty the hand-in root, so /output holds exactly what this run writes and the
- * grader's two runs can match. Destructive, so it refuses a root that is or
- * contains this repository — compared by REAL path, since /tmp/x and
- * /private/tmp/x are one directory and a lexical check would empty the copy this
- * program is running from. A root that does not exist holds nothing to destroy.
+ * Empty the hand-in root so /output holds exactly what this run writes and the grader's two runs
+ * can match. Destructive, so it refuses a root that is or contains this repository — compared by
+ * REAL path, because /tmp/x and /private/tmp/x are one directory and a lexical check would empty
+ * the copy this program is running from. A root that does not exist holds nothing to destroy.
  */
-function empty(root: string): void {
+function emptyHandInRoot(root: string): void {
   const absolute = resolve(root);
   let real: string | null = null;
   try {
@@ -299,25 +305,25 @@ function empty(root: string): void {
     }
   }
   mkdirSync(absolute, { recursive: true });
-  for (const name of readdirSync(absolute)) rmSync(join(absolute, name), { recursive: true, force: true });
+  for (const name of namesIn(absolute)) rmSync(join(absolute, name), { recursive: true, force: true });
 }
 
 /**
- * buildDossier stops at its first refusal; measure the copied tree and report
- * every cap it is over instead, so one run names everything to fix.
+ * buildDossier stops at its first refusal; measure the copied tree and report every cap it is over
+ * instead, so one run names everything worth fixing.
  */
-function dossierFaults(dir: string): string[] {
+function dossierCapFaults(dir: string): string[] {
   const faults: string[] = [];
 
   const gameDir = join(dir, 'game');
   if (!isDir(gameDir)) {
     faults.push('dossier: game/ is missing or not a directory');
   } else {
-    const entries = tree(gameDir);
-    const contained = files(gameDir);
-    const maxEntries = LIMITS.game_max_files ?? Infinity;
-    const maxBytes = LIMITS.game_max_bytes ?? Infinity;
-    const maxPath = LIMITS.game_path_max_bytes ?? GAME_PATH_MAX_BYTES;
+    const entries = walk(gameDir);
+    const contained = regularFiles(gameDir);
+    const maxEntries = CAPS.game_max_files ?? Infinity;
+    const maxBytes = CAPS.game_max_bytes ?? Infinity;
+    const maxPath = CAPS.game_path_max_bytes ?? GAME_PATH_MAX_BYTES;
     if (entries.length > maxEntries) {
       faults.push(`dossier cap: game/ has ${count(entries.length)} files and directories (max ${count(maxEntries)})`);
     }
@@ -338,8 +344,8 @@ function dossierFaults(dir: string): string[] {
     faults.push('dossier: screenshots/ is missing or not a directory');
   } else {
     const names = images(shotsDir);
-    const maxImages = Math.min(LIMITS.screenshots?.max ?? DOSSIER_MAX_IMAGES, DOSSIER_MAX_IMAGES);
-    const maxBytes = Math.min(LIMITS.screenshots?.max_bytes ?? DOSSIER_MAX_BYTES, DOSSIER_MAX_BYTES);
+    const maxImages = Math.min(CAPS.screenshots?.max ?? DOSSIER_MAX_IMAGES, DOSSIER_MAX_IMAGES);
+    const maxBytes = Math.min(CAPS.screenshots?.max_bytes ?? DOSSIER_MAX_BYTES, DOSSIER_MAX_BYTES);
     if (names.length > maxImages) {
       faults.push(`dossier cap: screenshots/ has ${count(names.length)} files (max ${count(maxImages)}): ${names.join(', ')}`);
     }
@@ -354,10 +360,9 @@ function dossierFaults(dir: string): string[] {
 }
 
 /**
- * The hand-in, in the order the gate implies: refuse what would make the entry
- * invalid, empty /output, copy game/ and screenshots/, build the dossier from
- * the COPY (the tree the gate reads, not the repository it came from), then
- * confirm the platform's cap on all of /output still holds.
+ * The hand-in, in the order the gate implies: refuse what would make the entry invalid, empty
+ * /output, copy game/ and screenshots/, build the dossier from the COPY (the tree the gate reads,
+ * not the repository it came from), then confirm the platform's cap on all of /output still holds.
  */
 function handIn(): void {
   const gameDir = join(ROOT, 'game');
@@ -366,24 +371,24 @@ function handIn(): void {
   const faults = [...gameFaults(gameDir), ...screenshotFaults(shotsDir)];
   if (faults.length > 0) throw new HandInFault(faults);
 
-  empty(OUT);
+  emptyHandInRoot(OUT);
   mkdirSync(join(OUT, 'screenshots'), { recursive: true });
   cpSync(gameDir, join(OUT, 'game'), { recursive: true });
   cpSync(shotsDir, join(OUT, 'screenshots'), { recursive: true });
 
-  let dossier: Buffer;
+  let dossier: Uint8Array;
   try {
-    dossier = buildDossier(OUT, LIMITS);
+    dossier = buildDossier(OUT, CAPS);
   } catch (error) {
     if (!(error instanceof DossierError)) throw error;
-    const measured = dossierFaults(OUT);
+    const measured = dossierCapFaults(OUT);
     if (measured.length === 0) measured.push(`dossier: buildDossier refused — ${error.message}`);
     throw new HandInFault(measured);
   }
   writeFileSync(join(OUT, 'dossier.json'), dossier);
 
-  const entries = tree(OUT);
-  const bytes = files(OUT).reduce((sum, file) => sum + file.bytes, 0);
+  const entries = walk(OUT);
+  const bytes = regularFiles(OUT).reduce((sum, file) => sum + file.bytes, 0);
   if (entries.length > OUT_MAX_ENTRIES || bytes > OUT_MAX_BYTES) {
     throw new HandInFault([
       `/output: ${count(entries.length)} files and directories and ${count(bytes)} bytes; ` +
@@ -391,10 +396,10 @@ function handIn(): void {
     ]);
   }
 
-  const gameFiles = files(join(OUT, 'game'));
+  const gameFiles = regularFiles(join(OUT, 'game'));
   const gameBytes = gameFiles.reduce((sum, file) => sum + file.bytes, 0);
   const shots = images(join(OUT, 'screenshots'));
-  const digest = createHash('sha256').update(dossier).digest('hex');
+  const digest = createHash('sha256').update(Buffer.from(dossier)).digest('hex');
 
   console.log(
     `last-light: game/ ${gameFiles.length} files ${count(gameBytes)} bytes; ` +
