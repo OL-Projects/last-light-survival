@@ -1,7 +1,8 @@
 // The game's rules and state, with no drawing and no browser in it: a seeded tile world, the player,
-// the resource nodes, the walls and campfires the player builds, the day-night clock, hunger, and
-// the hollows that come at night. step() advances one fixed step and returns what happened as bit
-// flags, so the caller reacts without the world knowing about screens or sound.
+// the resource nodes, the walls and campfires the player builds, the day-night clock, hunger, the
+// hollows that come at night, and the thieves that come for the berries by day. step() advances one
+// fixed step and returns what happened as bit flags, so the caller reacts without the world knowing
+// about screens or sound.
 import {
   BUILD,
   DAY,
@@ -12,6 +13,7 @@ import {
   SPEAR,
   STEP,
   SURVIVAL,
+  THIEF,
   TILE,
   WORLD,
 } from './config.js';
@@ -39,6 +41,7 @@ export const EVENT_KILL = 8;
 export const EVENT_BUILD = 16;
 export const EVENT_SWING = 32;
 export const EVENT_CRAFT = 64;
+export const EVENT_THEFT = 128;
 
 const RESOURCE_OF = [RES_WOOD, RES_STONE, RES_BERRY];
 const GROUND_UNDER = [GROUND_GRASS, GROUND_GRASS, GROUND_GRASS];
@@ -86,6 +89,7 @@ export function createWorld(random) {
   const wallAt = new Map();
   const fires = [];
   const hollows = [];
+  const thieves = [];
 
   const state = {
     player: {
@@ -112,8 +116,11 @@ export function createWorld(random) {
     builtCount: 0,
     craftedCount: 0,
     kills: 0,
+    driven: 0,
+    stolen: 0,
     fireTimer: 0,
     hollowTimer: 0,
+    thiefTimer: 0,
     elapsed: 0,
     night: 0,
     rain: 0,
@@ -124,6 +131,7 @@ export function createWorld(random) {
     walls,
     fires,
     hollows,
+    thieves,
   };
 
   function tileIndex(tx, ty) {
@@ -221,6 +229,7 @@ export function createWorld(random) {
     wallAt.clear();
     fires.length = 0;
     hollows.length = 0;
+    thieves.length = 0;
     for (let slot = 0; slot < state.inv.length; slot += 1) state.inv[slot] = 0;
     state.hp = 100;
     state.hunger = 100;
@@ -231,9 +240,18 @@ export function createWorld(random) {
     state.builtCount = 0;
     state.craftedCount = 0;
     state.kills = 0;
+    state.driven = 0;
+    state.stolen = 0;
     state.fireTimer = 0;
     state.hollowTimer = HOLLOW.spawnEvery;
+    state.thiefTimer = THIEF.spawnFirst;
     state.elapsed = 0;
+    // The clock's own readings are reset with it: a stale night factor would tell the first step after
+    // a reset that it is dark (and empty the day of its thief).
+    state.night = 0;
+    state.rain = 0;
+    state.weather = 'clear';
+    state.phase = 0.12;
     const player = state.player;
     player.facing = 1;
     player.moving = false;
@@ -416,7 +434,110 @@ export function createWorld(random) {
         addScore(SURVIVAL.killPoints);
       }
     }
+    // The same swing answers a thief: one touch and it is off the field, and the berry it took with it
+    // is gone — so hitting it before it reaches you is what a berry is worth.
+    for (let i = 0; i < thieves.length; i += 1) {
+      const t = thieves[i];
+      if (!t.active) continue;
+      const dx = t.x - px;
+      const dy = t.y - py;
+      if (dx * dx + dy * dy > reach * reach) continue;
+      if (dx * p.facing < -6) continue;
+      t.hp -= damage;
+      if (t.hp <= 0) {
+        t.active = false;
+        state.driven += 1;
+        addScore(SURVIVAL.thiefPoints);
+        killed += 1;
+      } else {
+        t.flee = THIEF.fleeSeconds;
+      }
+    }
     return EVENT_SWING | (killed > 0 ? EVENT_KILL : 0);
+  }
+
+  /**
+   * A thief comes out of the grass on a bright day, when nothing else is hunting: it makes for the
+   * berries you picked. It is spindly and it flies, so one swing is enough to drive it off.
+   */
+  function spawnThief() {
+    const active = thieves.filter((t) => t.active);
+    if (active.length >= THIEF.max) return null;
+    const p = state.player;
+    const angle = random() * Math.PI * 2;
+    const radius = 300 + random() * 180;
+    const x = clamp(p.x + Math.cos(angle) * radius, TILE, WORLD.width - TILE * 2);
+    const y = clamp(p.y + Math.sin(angle) * radius, TILE, WORLD.height - TILE * 2);
+    let thief = thieves.find((t) => !t.active);
+    if (!thief) {
+      thief = { active: false, x: 0, y: 0, hp: 0, speed: 0, flap: 0, facing: 1, carry: false, flee: 0, hurt: 0 };
+      thieves.push(thief);
+    }
+    thief.active = true;
+    thief.x = x;
+    thief.y = y;
+    thief.hp = THIEF.hp;
+    thief.speed = THIEF.speed * (0.9 + random() * 0.25);
+    thief.flap = random() * 6.28;
+    thief.facing = x > p.x ? -1 : 1;
+    thief.carry = false;
+    thief.flee = 0;
+    thief.hurt = 0;
+    return thief;
+  }
+
+  /**
+   * Thieves live in the day and leave at dusk, so the two dangers never share the sky: the day takes
+   * a berry off you, the night takes health. Touching the player costs one berry and the thief flies
+   * off with it; a swing that lands first ends it and pays points. That is the day's choice: spend a
+   * swing now, or spend a berry later.
+   */
+  function stepThieves(dt) {
+    const p = state.player;
+    const px = p.x + p.width / 2;
+    const py = p.y + p.height / 2;
+    let events = 0;
+    for (let i = 0; i < thieves.length; i += 1) {
+      const t = thieves[i];
+      if (!t.active) continue;
+      t.flap += dt * 11;
+      if (t.hurt > 0) t.hurt -= dt;
+      if (state.night > 0.2) {
+        t.active = false;
+        continue;
+      }
+      const dx = px - t.x;
+      const dy = py - t.y;
+      const dist = Math.hypot(dx, dy) || 1;
+      if (t.flee > 0) {
+        t.flee -= dt;
+        t.facing = t.x > px ? 1 : -1;
+        t.x = clamp(t.x + (t.x > px ? 1 : -1) * t.speed * 1.5 * dt, 4, WORLD.width - 4);
+        t.y = clamp(t.y - t.speed * 0.7 * dt, 4, WORLD.height - 4);
+        if (t.flee <= 0 || dist > 780) t.active = false;
+        continue;
+      }
+      const chase = dist < THIEF.senseRange ? 1 : 0.45;
+      const vx = (dx / dist) * chase + Math.sin(t.flap * 0.7) * 0.25;
+      const vy = (dy / dist) * chase + Math.cos(t.flap * 0.55) * 0.2;
+      const norm = Math.hypot(vx, vy) || 1;
+      t.x = clamp(t.x + (vx / norm) * t.speed * dt, 4, WORLD.width - 4);
+      t.y = clamp(t.y + (vy / norm) * t.speed * dt, 4, WORLD.height - 4);
+      t.facing = dx > 0 ? 1 : -1;
+      if (dist < THIEF.hitRange) {
+        if (state.inv[RES_BERRY] > 0) {
+          state.inv[RES_BERRY] -= 1;
+          state.stolen += 1;
+          t.carry = true;
+          t.flee = THIEF.fleeSeconds;
+          events |= EVENT_THEFT;
+        } else {
+          // Nothing in your hands to take: it pecks at the empty air and goes.
+          t.flee = THIEF.peekSeconds + THIEF.fleeSeconds;
+        }
+      }
+    }
+    return events;
   }
 
   function spawnHollow() {
@@ -602,8 +723,15 @@ export function createWorld(random) {
       for (let i = 0; i < hollows.length; i += 1) {
         if (hollows[i].active && random() < 0.02) hollows[i].active = false;
       }
+      // Daylight has its own visitor: the thief, on a slower clock and never more than a pair.
+      state.thiefTimer -= dt;
+      if (state.thiefTimer <= 0) {
+        state.thiefTimer = THIEF.spawnEvery;
+        spawnThief();
+      }
     }
     events |= stepHollows();
+    events |= stepThieves(dt);
 
     updateCamera();
     state.night = nightFactor();
@@ -633,6 +761,7 @@ export function createWorld(random) {
     swing,
     eatBerry,
     spawnHollow,
+    spawnThief,
     isOpen,
     groundAt,
   };

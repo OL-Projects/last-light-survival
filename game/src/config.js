@@ -49,6 +49,25 @@ export const SURVIVAL = {
   buildPoints: 25,
   craftPoints: 40,
   killPoints: 75,
+  thiefPoints: 55,
+};
+
+/**
+ * Daylight's own danger. A thief comes for the berries you picked: it cannot hurt you, the fire does
+ * not keep it off, and a single swing drives it away. What it costs is food — the same berries your
+ * hunger bar burns and your night's margin is made of — so the day has a choice of its own: spend a
+ * swing's time on it now, or spend a berry later.
+ */
+export const THIEF = {
+  max: 2,
+  speed: 104,
+  hp: 1,
+  senseRange: 640,
+  hitRange: 24,
+  spawnFirst: 10,
+  spawnEvery: 14,
+  fleeSeconds: 9,
+  peekSeconds: 2.2,
 };
 
 export const NODE = {
@@ -103,6 +122,9 @@ export const PALETTE = {
   playerCloak: '#b5533f',
   hollow: '#141822',
   hollowEye: '#ff7a4d',
+  thief: '#2a2431',
+  thiefMark: '#e7dcc4',
+  thiefBeak: '#e8b64c',
   fire: '#ffb347',
   fireCore: '#ffe08a',
   spearShaft: '#a8794a',

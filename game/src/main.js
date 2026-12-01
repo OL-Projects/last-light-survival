@@ -6,7 +6,7 @@
 // running the loop, paints it twice and sets window.__shotReady for a screenshot.
 import { BEST_KEY, STEP } from './config.js';
 import { createRandom } from './random.js';
-import { createWorld, EVENT_GATHER, EVENT_HIT, EVENT_KILL } from './world.js';
+import { createWorld, EVENT_GATHER, EVENT_HIT, EVENT_KILL, EVENT_THEFT } from './world.js';
 import { createInput } from './input.js';
 import { createRenderer, SCREEN_OVER, SCREEN_PAUSED, SCREEN_PLAY, SCREEN_TITLE } from './render.js';
 import { stageShot } from './shots.js';
@@ -48,7 +48,8 @@ function runShot(name) {
   // (and a screen reader hears the same thing).
   status.textContent = `shot ${name} screen=${scene.screen} hp=${Math.round(s.hp)} hunger=${Math.round(s.hunger)} `
     + `day=${s.day} night=${(s.night || 0).toFixed(2)} rain=${(s.rain || 0).toFixed(2)} score=${s.score} inv=${s.inv.join('/')} `
-    + `walls=${s.walls.length} fires=${s.fires.length} hollows=${s.hollows.filter((h) => h.active).length} kills=${s.kills}`;
+    + `walls=${s.walls.length} fires=${s.fires.length} hollows=${s.hollows.filter((h) => h.active).length} kills=${s.kills}`
+    + ` thieves=${s.thieves.filter((t) => t.active).length} stolen=${s.stolen} driven=${s.driven}`;
   let painted = 0;
   function paint() {
     renderer.draw(world.state, scene.screen, scene.best, api);
@@ -122,6 +123,7 @@ function runGame() {
         });
         if (events & EVENT_HIT) announce(`Hit. ${Math.max(0, Math.round(world.state.hp))} health left.`);
         if (events & EVENT_KILL) announce(`A hollow falls. ${world.state.kills} felled.`);
+        if (events & EVENT_THEFT) announce(`A thief took a berry. ${world.state.inv[2]} left.`);
         if (events & EVENT_GATHER) announce(`Wood ${world.state.inv[0]}, stone ${world.state.inv[1]}, berries ${world.state.inv[2]}.`);
         accumulator -= STEP;
         if (world.state.hp <= 0) {

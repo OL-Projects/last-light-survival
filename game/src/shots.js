@@ -60,6 +60,23 @@ function nearestHollow(state) {
   return best === null ? null : { hollow: best, dist: bestDist };
 }
 
+/** The nearest daylight thief, as {thief, dist}, or null when the day is clear. */
+function nearestThief(state) {
+  let best = null;
+  let bestDist = Infinity;
+  const c = centre(state);
+  for (let i = 0; i < state.thieves.length; i += 1) {
+    const thief = state.thieves[i];
+    if (!thief.active) continue;
+    const d = Math.hypot(thief.x - c.x, thief.y - c.y);
+    if (d < bestDist) {
+      bestDist = d;
+      best = thief;
+    }
+  }
+  return best === null ? null : { thief: best, dist: bestDist };
+}
+
 function stepToward(state, tx, ty) {
   const c = centre(state);
   const dx = tx - c.x;
@@ -250,7 +267,15 @@ export function stageShot(name, world) {
     return { screen: SCREEN_TITLE, best: 0 };
   }
   if (name === 'day') {
+    // The day as it is played: gather, put up the fire, raise the wall — 60 s of the 150 s day.
     run(world, 60, () => dayPolicy(world));
+    // Then stand and let the day's own danger walk in. The frame is taken the moment a thief is close
+    // enough to read as a threat and still coming for the berries, so the day frame carries a threat
+    // as plainly as the night frame does, and the daylight stays daylight.
+    run(world, 26, () => dayPolicy(world), (s) => {
+      const near = nearestThief(s);
+      return near !== null && near.dist < 250 && !near.thief.carry;
+    });
     return { screen: SCREEN_PLAY, best: 0 };
   }
   if (name === 'dusk') {

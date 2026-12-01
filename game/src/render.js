@@ -321,6 +321,76 @@ export function createRenderer(canvas) {
     }
   }
 
+  /**
+   * The thief: a small dark forager on two legs, pale at the collar, a bright beak, wings that beat.
+   * It is drawn at a third of a hollow's height and in a different colour, so the two are never
+   * mistaken for each other at a glance; when it has a berry, the berry is in its beak.
+   */
+  function drawThief(thief, camera) {
+    const sx = thief.x - camera.x;
+    const sy = thief.y - camera.y;
+    const x = sx;
+    const y = sy + Math.sin(thief.flap) * 3;
+    const f = thief.facing;
+    const body = thief.hurt > 0 ? '#6b3a3a' : PALETTE.thief;
+    context.fillStyle = 'rgba(0,0,0,0.32)';
+    context.beginPath();
+    context.ellipse(sx, sy + 13, 9, 3.6, 0, 0, Math.PI * 2);
+    context.fill();
+    context.fillStyle = body;
+    context.beginPath();
+    context.moveTo(x - f * 4, y - 3);
+    context.lineTo(x - f * 19, y - 12 + Math.sin(thief.flap * 0.9) * 2);
+    context.lineTo(x - f * 18, y - 1);
+    context.closePath();
+    context.fill();
+    context.beginPath();
+    context.ellipse(x, y - 5, 10.5, 8.5, f * 0.15, 0, Math.PI * 2);
+    context.fill();
+    // A pale rim on the body: the bird is dark and the grass is dark, so without it the silhouette
+    // disappears the moment the sheet shrinks it.
+    context.strokeStyle = 'rgba(231,220,196,0.55)';
+    context.lineWidth = 1.6;
+    context.beginPath();
+    context.ellipse(x, y - 5, 10.5, 8.5, f * 0.15, 0, Math.PI * 2);
+    context.stroke();
+    const beat = Math.sin(thief.flap * 2.4);
+    context.fillStyle = 'rgba(231,220,196,0.22)';
+    context.beginPath();
+    context.ellipse(x - f * 2, y - 7 + beat * 7, 13.5, 4.8, -f * 0.55, 0, Math.PI * 2);
+    context.fill();
+    context.fillStyle = body;
+    context.beginPath();
+    context.arc(x + f * 8, y - 15, 6, 0, Math.PI * 2);
+    context.fill();
+    context.strokeStyle = 'rgba(231,220,196,0.55)';
+    context.lineWidth = 1.4;
+    context.beginPath();
+    context.arc(x + f * 8, y - 15, 6, 0, Math.PI * 2);
+    context.stroke();
+    context.fillStyle = PALETTE.thiefMark;
+    context.beginPath();
+    context.arc(x + f * 5, y - 9.5, 3.8, 0, Math.PI * 2);
+    context.fill();
+    context.fillStyle = PALETTE.thiefBeak;
+    context.beginPath();
+    context.moveTo(x + f * 13, y - 16.5);
+    context.lineTo(x + f * 22.5, y - 13);
+    context.lineTo(x + f * 13, y - 10);
+    context.closePath();
+    context.fill();
+    context.fillStyle = PALETTE.text;
+    context.beginPath();
+    context.arc(x + f * 9.4, y - 16.5, 1.4, 0, Math.PI * 2);
+    context.fill();
+    if (thief.carry) {
+      context.fillStyle = PALETTE.berryFruit;
+      context.beginPath();
+      context.arc(x + f * 23.5, y - 13, 3, 0, Math.PI * 2);
+      context.fill();
+    }
+  }
+
   function drawBar(x, y, width, value, colour, label) {
     context.fillStyle = 'rgba(255,255,255,0.14)';
     roundRect(x, y, width, 13, 6);
@@ -449,6 +519,20 @@ export function createRenderer(canvas) {
     if (state.hunger < 20) {
       const pulse = 0.55 + Math.sin(state_time * 6) * 0.25;
       text('HUNGRY — eat berries (Q)', FIELD.width / 2, 46, 20, `rgba(224,161,60,${pulse})`, 'center', '800');
+    }
+
+    // A thief in the open is the one thing worth saying aloud: it is the choice the daylight offers,
+    // and the frame it is in is worth reading without hunting for the bird.
+    let thief = null;
+    for (let i = 0; i < state.thieves.length; i += 1) {
+      if (state.thieves[i].active) {
+        thief = state.thieves[i];
+        break;
+      }
+    }
+    if (thief !== null) {
+      text(thief.carry ? 'A THIEF has your berries — it will not be back tonight' : 'A THIEF is after your berries — swing to drive it off',
+        FIELD.width / 2, FIELD.height - 44, 17, PALETTE.thiefBeak, 'center', '800');
     }
   }
 
@@ -626,6 +710,14 @@ export function createRenderer(canvas) {
       const y = hollow.y - camera.y;
       if (x < -80 || y < -80 || x > FIELD.width + 80 || y > FIELD.height + 80) continue;
       drawables.push({ y: hollow.y + 20, draw: () => drawHollow(hollow, camera) });
+    }
+    for (let i = 0; i < state.thieves.length; i += 1) {
+      const thief = state.thieves[i];
+      if (!thief.active) continue;
+      const x = thief.x - camera.x;
+      const y = thief.y - camera.y;
+      if (x < -80 || y < -80 || x > FIELD.width + 80 || y > FIELD.height + 80) continue;
+      drawables.push({ y: thief.y + 12, draw: () => drawThief(thief, camera) });
     }
     drawables.sort((a, b) => a.y - b.y);
     for (let i = 0; i < drawables.length; i += 1) drawables[i].draw();
